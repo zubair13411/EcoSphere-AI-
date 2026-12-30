@@ -1,0 +1,18 @@
+# Existing files are always served first; these rules apply only when no file matches.
+
+# Keep real 404s for API calls and missing build files, so they never get the app's HTML with a 200.
+[[redirects]]
+  from = "/api/*"
+  to = "/index.html"
+  status = 404
+
+[[redirects]]
+  from = "/assets/*"
+  to = "/index.html"
+  status = 404
+
+# Single-page app fallback: React Router handles every other URL, including on refresh.
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
