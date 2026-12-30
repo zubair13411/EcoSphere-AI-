@@ -1,0 +1,14 @@
+**Scoring Method:** {{ pkg.risks.scoringMethod }}
+
+> **Regulatory Notice:** {{ pkg.risks.regulatoryNote }}
+
+| ID | Category | Risk Description | Supporting Input | L | I | Score | Priority | Mitigation | Owner | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+{% for r in pkg.risks.risks %}
+| `{{ r.id }}` | {{ r.category | md_cell }} | {{ r.description | md_cell }} | {{ r.supportingInput | md_cell }} | {{ r.likelihood }} | {{ r.impact }} | {{ r.riskScore }} | `{{ r.priority }}` | {{ r.mitigation | md_cell }} | {{ r.responsibleRole | md_cell }} | `{{ r.status }}` |
+{% endfor %}
+
+### Environmental & Field Safeguards
+{% for sg in pkg.risks.environmentalSafeguards %}
+- {{ sg }}
+{% endfor %}

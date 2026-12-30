@@ -1,0 +1,32 @@
+# Replication Comparison Report
+
+**Source Pilot:** {{ cmp.sourcePilot.title }} (`{{ cmp.sourcePilot.id }}`) — Site: {{ cmp.sourcePilot.siteName }}
+**Target Pilot:** {{ cmp.targetPilot.title }} (`{{ cmp.targetPilot.id }}`) — Site: {{ cmp.targetPilot.siteName }}
+**Compatibility Verdict:** `{{ cmp.compatibilityVerdict }}`
+
+## Criterion-by-Criterion Comparison
+| Criterion | Status | Detail |
+| --- | --- | --- |
+{% for c in cmp.criteria %}
+| {{ c.criterion | md_cell }} | `{{ c.status }}` | {{ c.detail | md_cell }} |
+{% endfor %}
+
+## Monitoring Parameter Changes
+- **Reused (Unchanged):** {{ cmp.parameters.unchanged | join(', ') if cmp.parameters.unchanged else 'None' }}
+- **Added for Target Site:** {{ cmp.parameters.added | join(', ') if cmp.parameters.added else 'None' }}
+- **Removed from Source:** {{ cmp.parameters.removed | join(', ') if cmp.parameters.removed else 'None' }}
+
+## Reusable Template Components
+{% for r in cmp.reusableComponents %}
+- {{ r }}
+{% endfor %}
+
+## Location-Specific Components (Recalculated Independently)
+{% for l in cmp.recalculatedComponents %}
+- {{ l }}
+{% endfor %}
+
+## Comparison Limitations
+{% for lim in cmp.limitations %}
+- {{ lim }}
+{% endfor %}

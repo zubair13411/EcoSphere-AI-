@@ -1,0 +1,24 @@
+# EcoSphere AI
+
+> Precision environmental intelligence platform linking field observation, structured verification, hydrological and satellite modeling, tamper-evident evidence tracking, and accountable community action.
+
+## Key Principles
+- Evidence provenance is always labeled: measured, imported, community-reported, calculated, inferred, or unavailable.
+- Community review is transparent and distinct from formal scientific certification.
+- Public map layers show approximate locations to protect reporter privacy.
+
+## Public Pages
+- [Home](https://ais-pre-shk4tlnasc33x3gknj5cia-179085885678.asia-southeast1.run.app/): Overview and interactive 3D biosphere anatomy.
+- [Explore Map](https://ais-pre-shk4tlnasc33x3gknj5cia-179085885678.asia-southeast1.run.app/explore): Public geographic map with environmental layers and spatial clustering.
+- [How It Works](https://ais-pre-shk4tlnasc33x3gknj5cia-179085885678.asia-southeast1.run.app/how-it-works): Six-stage environmental intelligence loop.
+- [Environmental Impact](https://ais-pre-shk4tlnasc33x3gknj5cia-179085885678.asia-southeast1.run.app/impact): Aggregated environmental indicators and methodology.
+- [Research Hub](https://ais-pre-shk4tlnasc33x3gknj5cia-179085885678.asia-southeast1.run.app/research): Open environmental articles, datasets, and projects.
+- [Community](https://ais-pre-shk4tlnasc33x3gknj5cia-179085885678.asia-southeast1.run.app/community): Participation guide for citizen observers and reviewers.
+- [About](https://ais-pre-shk4tlnasc33x3gknj5cia-179085885678.asia-southeast1.run.app/about): Mission and scientific transparency standards.
+- [Contact & Support](https://ais-pre-shk4tlnasc33x3gknj5cia-179085885678.asia-southeast1.run.app/contact): Questions, collaborations, and issue reporting.
+
+## Policies
+- [Privacy Policy](https://ais-pre-shk4tlnasc33x3gknj5cia-179085885678.asia-southeast1.run.app/privacy)
+- [Terms of Use](https://ais-pre-shk4tlnasc33x3gknj5cia-179085885678.asia-southeast1.run.app/terms)
+- [Accessibility Statement](https://ais-pre-shk4tlnasc33x3gknj5cia-179085885678.asia-southeast1.run.app/accessibility)
+- [Community Guidelines](https://ais-pre-shk4tlnasc33x3gknj5cia-179085885678.asia-southeast1.run.app/community/guidelines)

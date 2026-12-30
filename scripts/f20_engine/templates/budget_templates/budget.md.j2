@@ -1,0 +1,46 @@
+- **Base Currency:** `{{ pkg.budget.baseCurrency }}` · **Budget Period:** {{ pkg.budget.budgetPeriodMonths }} month(s) · **Funding Source:** {{ pkg.budget.fundingSource }}
+- **Estimate Status:** `{{ pkg.budget.estimateStatus }}`
+- **Available Budget Cap:** {% if pkg.budget.totalAvailableBudget is not none %}{{ pkg.budget.totalAvailableBudget | money }} {{ pkg.budget.baseCurrency }}{% else %}Not supplied{% endif %}
+- **Subtotal (Known Items, Base Currency):** {{ pkg.budget.subtotalKnownBase | money }} {{ pkg.budget.baseCurrency }}
+- **Contingency ({{ pkg.budget.contingencyPercent }}%):** {{ pkg.budget.contingencyAmount | money }} {{ pkg.budget.baseCurrency }}
+- **Tax ({{ pkg.budget.taxPercent }}%):** {{ pkg.budget.taxAmount | money }} {{ pkg.budget.baseCurrency }}
+- **Grand Known Total (Base Currency):** **{{ pkg.budget.grandKnownTotalBase | money }} {{ pkg.budget.baseCurrency }}**
+- **Budget Remaining / Deficit:** {% if pkg.budget.budgetRemainingBase is not none %}{{ pkg.budget.budgetRemainingBase | money }} {{ pkg.budget.baseCurrency }} (Deficit: {{ pkg.budget.budgetDeficitBase | money }} {{ pkg.budget.baseCurrency }}, Coverage: {{ pkg.budget.budgetCoveragePercent }}%){% else %}Unavailable (no budget cap supplied){% endif %}
+- **Initial Implementation Total (Base):** {{ pkg.budget.initialImplementationTotalBase | money }} {{ pkg.budget.baseCurrency }} · **Recurring Monthly (Base):** {{ pkg.budget.recurringMonthlyTotalBase | money }} {{ pkg.budget.baseCurrency }}
+
+{% if pkg.budget.unconvertedCurrencies %}
+> **Separate Unconverted Currency Totals (NOT merged due to missing exchange rates):**
+{% for cur, amt in pkg.budget.unconvertedCurrencies.items() %}
+> - `{{ cur }}`: {{ amt | money }} {{ cur }}
+{% endfor %}
+{% endif %}
+
+### Cost Breakdown by Scenario Tier
+| Scenario | Label | Known Total ({{ pkg.budget.baseCurrency }}) | Unpriced Items | Complete? | Trade-Off Note |
+| --- | --- | --- | --- | --- | --- |
+{% for tier, sc in pkg.budget.scenarios.items() %}
+| `{{ tier }}` | {{ sc.label | md_cell }} | {{ sc.knownTotalBase | money }} | {{ sc.unknownItemCount }} | {{ 'Yes' if sc.estimateComplete else 'NO — INCOMPLETE_ESTIMATE' }} | {{ sc.tradeOff | md_cell }} |
+{% endfor %}
+
+{% if pkg.budget.knownItems %}
+### Priced Line Items
+| Item | Category | Type | Recurrence | Qty | Unit Price | Currency | Line Total | Base Total ({{ pkg.budget.baseCurrency }}) | Confidence | Tier |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+{% for it in pkg.budget.knownItems %}
+| {{ it.name | md_cell }} | {{ it.category | md_cell }} | {{ it.expenseType | md_cell }} | {{ it.recurrence | md_cell }} | {{ it.quantity }} {{ it.unit | md_cell }} | {{ it.unitPrice | money }} | `{{ it.currency }}` | {{ it.lineTotal | money }} | {{ it.convertedTotalBase | money if it.convertedTotalBase is not none else 'Unconverted' }} | `{{ it.costConfidence }}` | `{{ it.scenarioTier }}` |
+{% endfor %}
+{% endif %}
+
+{% if pkg.budget.unknownItems %}
+### Unpriced Items (Flagged — NEVER Treated as Zero)
+| Item | Category | Qty | Currency | Tier | Reason |
+| --- | --- | --- | --- | --- | --- |
+{% for u in pkg.budget.unknownItems %}
+| {{ u.name | md_cell }} | {{ u.category | md_cell }} | {{ u.quantity }} {{ u.unit | md_cell }} | `{{ u.currency }}` | `{{ u.scenarioTier }}` | {{ u.reason | md_cell }} |
+{% endfor %}
+{% endif %}
+
+### Financial Recommendations
+{% for rec in pkg.budget.recommendations %}
+- {{ rec }}
+{% endfor %}

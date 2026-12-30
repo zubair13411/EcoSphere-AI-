@@ -1,0 +1,11 @@
+# Replication Checklist
+
+**Source Pilot:** {{ cmp.sourcePilot.title }} ({{ cmp.sourcePilot.siteName }})
+**Target Pilot:** {{ cmp.targetPilot.title }} ({{ cmp.targetPilot.siteName }})
+**Verdict:** `{{ cmp.compatibilityVerdict }}`
+
+| Category | Required Verification Item | Responsible Role | Evidence Required | Status |
+| --- | --- | --- | --- | --- |
+{% for item in cmp.checklist %}
+| {{ item.category | md_cell }} | {{ item.item | md_cell }} | {{ item.responsibleRole | md_cell }} | {{ item.evidenceRequired | md_cell }} | `{{ item.status }}` |
+{% endfor %}

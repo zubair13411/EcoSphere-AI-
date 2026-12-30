@@ -1,0 +1,443 @@
+{
+  "entities": {
+    "UserPublic": {
+      "title": "UserPublic",
+      "description": "Publicly referenceable user record without PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "avatarPreset": { "type": "string", "enum": ["initials", "contour", "eucalyptus", "ochre"] },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "isActive", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII document accessible strictly to owner or administrator.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 180 },
+        "preferencesJson": { "type": "string", "maxLength": 8000 },
+        "consentAcceptedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user account workspace profile and research affiliation.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "bio": { "type": "string", "maxLength": 400 },
+        "areaOfInterest": { "type": "string", "maxLength": 120 },
+        "affiliation": { "type": "string", "maxLength": 120 },
+        "environmentalInterests": { "type": "array" },
+        "participationPreferences": { "type": "array" },
+        "publicResearchProfile": { "type": "boolean" },
+        "onboardingStatus": { "type": "string", "enum": ["not_started", "in_progress", "completed", "skipped"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "onboardingStatus", "createdAt", "updatedAt"]
+    },
+    "RoleAssignment": {
+      "title": "RoleAssignment",
+      "description": "Authoritative server/admin-controlled RBAC role grant document.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["researcher", "reviewer", "admin"] },
+        "grantedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "grantedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "grantedBy", "grantedAt"]
+    },
+    "RoleAccessRequest": {
+      "title": "RoleAccessRequest",
+      "description": "User request for researcher or reviewer role escalation awaiting admin review.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requesterUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requestedRole": { "type": "string", "enum": ["researcher", "reviewer"] },
+        "rationale": { "type": "string", "minLength": 10, "maxLength": 800 },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "requesterUid", "requestedRole", "rationale", "status", "createdAt", "updatedAt"]
+    },
+    "EnvironmentalReport": {
+      "title": "EnvironmentalReport",
+      "description": "Citizen or field environmental observation report with privacy-masked public location.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerDisplay": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "title": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "category": { "type": "string", "enum": ["water", "air", "soil", "waste", "land", "trees", "biodiversity", "noise", "other"] },
+        "description": { "type": "string", "maxLength": 4000 },
+        "status": {
+          "type": "string",
+          "enum": [
+            "DRAFT",
+            "SUBMITTED",
+            "UNDER_REVIEW",
+            "NEEDS_INFORMATION",
+            "ADDITIONAL_INFORMATION_REQUESTED",
+            "RESUBMITTED",
+            "VERIFIED",
+            "COMMUNITY_VERIFIED",
+            "REJECTED",
+            "NOT_VERIFIED",
+            "DUPLICATE",
+            "WITHDRAWN"
+          ]
+        },
+        "origin": { "type": "string", "enum": ["COMMUNITY_REPORTED", "MEASURED", "IMPORTED"] },
+        "observedAt": { "type": "string", "format": "date-time" },
+        "publicPrecisionM": { "type": "number" },
+        "publicLocationLabel": { "type": "string", "maxLength": 160 },
+        "publicLat": { "type": "number" },
+        "publicLng": { "type": "number" },
+        "evidenceIds": { "type": "array" },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "ownerDisplay", "title", "category", "status", "origin", "observedAt", "isDemo", "createdAt", "updatedAt"]
+    },
+    "ReportPrivateData": {
+      "title": "ReportPrivateData",
+      "description": "Unmasked report coordinates and internal reviewer notes isolated from public reads.",
+      "type": "object",
+      "properties": {
+        "reportId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "exactLat": { "type": "number" },
+        "exactLng": { "type": "number" },
+        "internalReviewerNotes": { "type": "string", "maxLength": 2000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reportId", "ownerUid", "updatedAt"]
+    },
+    "EvidenceMetadata": {
+      "title": "EvidenceMetadata",
+      "description": "Cloud object storage reference, magic-byte kind, and SHA-256 integrity metadata.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reportId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "safeStorageName": { "type": "string", "minLength": 3, "maxLength": 120, "pattern": "^[a-zA-Z0-9_.\\-]+$" },
+        "mimeType": { "type": "string", "enum": ["image/jpeg", "image/png", "image/webp", "application/pdf"] },
+        "sizeBytes": { "type": "number" },
+        "sha256": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "exifStripped": { "type": "boolean" },
+        "originalStoragePath": { "type": "string", "maxLength": 300 },
+        "publicStoragePath": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "reportId", "ownerUid", "safeStorageName", "mimeType", "sizeBytes", "sha256", "exifStripped", "createdAt"]
+    },
+    "VerificationCase": {
+      "title": "VerificationCase",
+      "description": "Verification workflow case linked to an environmental report.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reportId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reportOwnerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reportVersion": { "type": "number" },
+        "status": { "type": "string", "enum": ["QUEUED", "UNDER_REVIEW", "CONSENSUS_REACHED", "DISPUTED", "ESCALATED", "RESOLVED"] },
+        "assignedReviewerIds": { "type": "array" },
+        "priority": { "type": "string", "enum": ["URGENT", "HIGH", "NORMAL", "LOW"] },
+        "openedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "reportId", "reportOwnerUid", "reportVersion", "status", "assignedReviewerIds", "priority", "openedAt", "updatedAt"]
+    },
+    "VerificationReview": {
+      "title": "VerificationReview",
+      "description": "Immutable independent reviewer decision record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "verificationCaseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reportId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reviewerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reviewerRole": { "type": "string", "enum": ["reviewer", "admin"] },
+        "decision": { "type": "string", "enum": ["SUPPORT", "DO_NOT_SUPPORT", "INSUFFICIENT_EVIDENCE", "NEEDS_INFO", "DUPLICATE", "MISLEADING"] },
+        "explanation": { "type": "string", "minLength": 10, "maxLength": 2000 },
+        "isImmutable": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "verificationCaseId", "reportId", "reviewerUid", "reviewerRole", "decision", "explanation", "isImmutable", "createdAt"]
+    },
+    "TrustScore": {
+      "title": "TrustScore",
+      "description": "Current seven-component TrustScore evaluation for a report.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reportId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "score": { "type": "number" },
+        "band": { "type": "string", "enum": ["Limited", "Partial", "Strong", "Insufficient Data"] },
+        "versionNumber": { "type": "number" },
+        "confidence": { "type": "string", "enum": ["HIGH", "MEDIUM", "LOW", "INSUFFICIENT_DATA"] },
+        "algorithmVersion": { "type": "string", "maxLength": 40 },
+        "calculatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "reportId", "band", "versionNumber", "confidence", "algorithmVersion", "calculatedAt"]
+    },
+    "TrustScoreHistory": {
+      "title": "TrustScoreHistory",
+      "description": "Immutable historical version snapshot of TrustScore calculation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reportId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "versionNumber": { "type": "number" },
+        "score": { "type": "number" },
+        "band": { "type": "string", "enum": ["Limited", "Partial", "Strong", "Insufficient Data"] },
+        "confidence": { "type": "string", "enum": ["HIGH", "MEDIUM", "LOW", "INSUFFICIENT_DATA"] },
+        "calculatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "reportId", "versionNumber", "band", "confidence", "calculatedAt"]
+    },
+    "Dispute": {
+      "title": "Dispute",
+      "description": "Formal verification dispute record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reportId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "submittedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reason": { "type": "string", "minLength": 10, "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["OPEN", "UNDER_REVIEW", "RESOLVED_REOPENED", "DISMISSED"] },
+        "resolution": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "reportId", "submittedByUid", "reason", "status", "createdAt", "updatedAt"]
+    },
+    "Appeal": {
+      "title": "Appeal",
+      "description": "Structured verification appeal linked to a report or dispute.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reportId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "disputeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "appellantUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "grounds": { "type": "string", "minLength": 10, "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["SUBMITTED", "UNDER_REVIEW", "UPHELD", "DENIED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "reportId", "appellantUid", "grounds", "status", "createdAt", "updatedAt"]
+    },
+    "AuditEvent": {
+      "title": "AuditEvent",
+      "description": "Append-only chronological audit event.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "action": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reason": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actorUid", "action", "targetId", "createdAt"]
+    },
+    "EnvironmentalDevice": {
+      "title": "EnvironmentalDevice",
+      "description": "Registered physical or reference environmental sensor device metadata (no secrets).",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deviceName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "deviceType": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "manufacturer": { "type": "string", "maxLength": 80 },
+        "model": { "type": "string", "maxLength": 80 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deploymentOrganization": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "enum": ["water", "air", "soil", "temperature", "humidity", "noise", "waste", "other"] },
+        "operationalStatus": { "type": "string", "enum": ["ONLINE", "DELAYED", "OFFLINE", "NEVER_CONNECTED", "DISABLED", "MANUAL"] },
+        "calibrationStatus": { "type": "string", "enum": ["VALIDATED", "EXPIRED", "UNCALIBRATED", "PENDING_VALIDATION"] },
+        "protocol": { "type": "string", "enum": ["HTTPS_REST", "MQTT", "MANUAL", "PROVIDER_ADAPTER"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["deviceId", "deviceName", "deviceType", "ownerUid", "category", "operationalStatus", "calibrationStatus", "protocol", "createdAt", "updatedAt"]
+    },
+    "EnvironmentalMeasurement": {
+      "title": "EnvironmentalMeasurement",
+      "description": "Validated environmental sensor measurement or manual observation record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deviceId": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "measurementId": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "measurementType": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "unit": { "type": "string", "maxLength": 32 },
+        "validationStatus": { "type": "string", "enum": ["VALIDATED", "PENDING_VALIDATION", "SUSPECT", "INVALID", "UNCALIBRATED", "UNAVAILABLE"] },
+        "dataOrigin": { "type": "string", "enum": ["REAL_SENSOR_DATA", "OFFICIAL_EXTERNAL_DATA", "COMMUNITY_REPORTED_DATA", "MANUAL_OBSERVATION", "CALCULATED_DATA", "SIMULATED_DATA", "DEMO_DATA", "UNAVAILABLE_DATA"] },
+        "measuredAt": { "type": "string", "format": "date-time" },
+        "receivedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "deviceId", "measurementId", "ownerUid", "measurementType", "unit", "validationStatus", "dataOrigin", "measuredAt", "receivedAt"]
+    },
+    "CalibrationRecord": {
+      "title": "CalibrationRecord",
+      "description": "Sensor calibration record with method, reference standard, and validity period.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deviceId": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "calibrationDate": { "type": "string", "format": "date-time" },
+        "validUntil": { "type": "string", "format": "date-time" },
+        "method": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "referenceStandard": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "responsibleEntity": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "result": { "type": "string", "enum": ["PASSED", "ADJUSTED", "FAILED", "UNVERIFIED"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "deviceId", "ownerUid", "calibrationDate", "method", "referenceStandard", "responsibleEntity", "result", "createdAt"]
+    },
+    "EnvironmentalAlert": {
+      "title": "EnvironmentalAlert",
+      "description": "Configurable technical environmental threshold or quality alert.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deviceId": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "conditionType": { "type": "string", "enum": ["THRESHOLD_EXCEEDANCE", "SUDDEN_CHANGE", "REPEATED_ABNORMAL", "COMM_FAILURE", "MISSING_TELEMETRY", "CALIBRATION_EXPIRED", "QUALITY_DEGRADATION"] },
+        "severity": { "type": "string", "enum": ["INFO", "WARNING", "HIGH"] },
+        "status": { "type": "string", "enum": ["OPEN", "ACKNOWLEDGED", "RESOLVED"] },
+        "sourceMeasurementId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "deviceId", "ownerUid", "conditionType", "severity", "status", "createdAt", "updatedAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "User-scoped notification record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["verification", "station", "intervention", "system", "report", "alert"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "summary": { "type": "string", "maxLength": 600 },
+        "link": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "readAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "recipientUid", "type", "title", "summary", "link", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPublic" },
+      "description": "Publicly referenceable user record without PII."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Owner/Admin-only PII subcollection (Split Collection strategy)."
+    },
+    "/userProfiles/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User workspace profile and onboarding state."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/RoleAssignment" },
+      "description": "Server/admin role grant records for administrators."
+    },
+    "/reviewers/{userId}": {
+      "schema": { "$ref": "#/entities/RoleAssignment" },
+      "description": "Admin-controlled role grant records for data reviewers."
+    },
+    "/researchers/{userId}": {
+      "schema": { "$ref": "#/entities/RoleAssignment" },
+      "description": "Admin-controlled role grant records for researchers."
+    },
+    "/roleAccessRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/RoleAccessRequest" },
+      "description": "Role escalation requests awaiting admin review."
+    },
+    "/environmentalReports/{reportId}": {
+      "schema": { "$ref": "#/entities/EnvironmentalReport" },
+      "description": "Citizen environmental reports with privacy-masked coordinates."
+    },
+    "/environmentalReports/{reportId}/privateData/{docId}": {
+      "schema": { "$ref": "#/entities/ReportPrivateData" },
+      "description": "Unmasked coordinates and internal notes restricted to owner, reviewer, and admin."
+    },
+    "/evidenceMetadata/{evidenceId}": {
+      "schema": { "$ref": "#/entities/EvidenceMetadata" },
+      "description": "Verified evidence storage metadata and SHA-256 checksums."
+    },
+    "/verificationCases/{caseId}": {
+      "schema": { "$ref": "#/entities/VerificationCase" },
+      "description": "Verification workflow cases linked to environmental reports."
+    },
+    "/verificationReviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/VerificationReview" },
+      "description": "Immutable independent reviewer decisions."
+    },
+    "/trustScores/{reportId}": {
+      "schema": { "$ref": "#/entities/TrustScore" },
+      "description": "Current TrustScore calculation for each report."
+    },
+    "/trustScoreHistory/{historyId}": {
+      "schema": { "$ref": "#/entities/TrustScoreHistory" },
+      "description": "Immutable TrustScore version history."
+    },
+    "/disputes/{disputeId}": {
+      "schema": { "$ref": "#/entities/Dispute" },
+      "description": "Verification disputes filed on reports."
+    },
+    "/appeals/{appealId}": {
+      "schema": { "$ref": "#/entities/Appeal" },
+      "description": "Formal verification appeals."
+    },
+    "/auditEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/AuditEvent" },
+      "description": "Append-only chronological audit trail."
+    },
+    "/environmentalDevices/{deviceId}": {
+      "schema": { "$ref": "#/entities/EnvironmentalDevice" },
+      "description": "Registered physical and monitoring sensor devices."
+    },
+    "/environmentalMeasurements/{measurementId}": {
+      "schema": { "$ref": "#/entities/EnvironmentalMeasurement" },
+      "description": "Validated sensor telemetry and manual observations."
+    },
+    "/calibrationRecords/{calibrationId}": {
+      "schema": { "$ref": "#/entities/CalibrationRecord" },
+      "description": "Device calibration records and validity periods."
+    },
+    "/environmentalAlerts/{alertId}": {
+      "schema": { "$ref": "#/entities/EnvironmentalAlert" },
+      "description": "Technical environmental threshold and device health alerts."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "User-scoped environmental and verification notifications."
+    }
+  }
+}

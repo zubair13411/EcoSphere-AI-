@@ -1,0 +1,1 @@
+export { CollaborationPortalPage } from './CollaborationPortalPage';

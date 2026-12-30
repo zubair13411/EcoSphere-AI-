@@ -1,0 +1,47 @@
+# Dependencies
+node_modules/
+.pnp/
+.pnp.js
+
+# Build & test outputs
+build/
+dist/
+coverage/
+.playwright-cli/
+.pytest_cache/
+__pycache__/
+*.py[cod]
+.venv/
+
+# Environment & secrets (never commit!)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*serviceAccount*.json
+*firebase-adminsdk*.json
+credentials.json
+
+# Local runtime databases, backups, and caches (never commit!)
+.ecosphere-data/
+.ecosphere-backups/
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.db-wal
+*.db-shm
+
+# Workspace & editor files
+.aistudio/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+*.bak

@@ -1,0 +1,244 @@
+# {{ pkg.meta.pilotTitle }}
+
+**Document Type:** Localized Environmental Pilot & Deployment Blueprint (Planning Document)
+**Blueprint Version:** `{{ pkg.meta.blueprintVersion }}` · **Template:** `{{ pkg.meta.templateVersion }}` · **Generator:** `{{ pkg.meta.generatorVersion }}`
+**Status:** `{{ pkg.meta.status }}` — *Not approved, funded, legally permitted, or physically deployed unless explicitly updated by authorized humans.*
+**Generated At:** {{ pkg.meta.generatedAt }}
+**Organization:** {{ pkg.meta.organization }} · **Author:** {{ pkg.meta.authorName }}
+
+> **Planning Disclaimer:** Generated from user-supplied inputs and available EcoSphere source records. Missing measurements are marked `DATA NOT AVAILABLE`. Missing unit prices are excluded from totals and flagged `INCOMPLETE_ESTIMATE` (never treated as zero). Regulatory compliance and local permissions require independent human verification.
+
+---
+
+## 1. Executive Summary
+
+- **Pilot Title:** {{ pkg.meta.pilotTitle }}
+- **Environmental Domain:** {{ pkg.meta.environmentalDomain }}
+- **Site:** {{ pkg.site.siteName }} ({{ pkg.site.siteCategory }}) — {{ pkg.site.region or 'Region unspecified' }}{% if pkg.site.country %}, {{ pkg.site.country }}{% endif %}
+- **Monitoring Duration:** {{ pkg.pilot.monitoringDurationMonths }} month(s)
+- **Validated Spatial Area:** {% if pkg.spatial.areaKm2 is not none %}{{ "%.4f"|format(pkg.spatial.areaKm2) }} km² ({{ "%.2f"|format(pkg.spatial.areaHa) }} ha) [{{ pkg.spatial.projectedCrs }}]{% else %}Boundary polygon unavailable (area not calculated){% endif %}
+- **Infrastructure Gaps Identified:** {{ pkg.infrastructure.gapCount }} of {{ pkg.infrastructure.totalDocumentedItems }} documented item(s)
+- **Budget Estimate Status:** `{{ pkg.budget.estimateStatus }}` — Known total: **{{ pkg.budget.grandKnownTotalBase | money }} {{ pkg.budget.baseCurrency }}**{% if pkg.budget.totalAvailableBudget is not none %} vs. Available Budget: {{ pkg.budget.totalAvailableBudget | money }} {{ pkg.budget.baseCurrency }}{% endif %}
+- **Three-Dimension Confidence Profile:**
+  - Environmental Condition Confidence: `{{ pkg.quality.environmentalConditionConfidence.state }}`{% if pkg.quality.environmentalConditionConfidence.score is not none %} ({{ pkg.quality.environmentalConditionConfidence.score }}%){% endif %}
+  - Implementation Feasibility Confidence: `{{ pkg.quality.implementationFeasibilityConfidence.state }}`{% if pkg.quality.implementationFeasibilityConfidence.score is not none %} ({{ pkg.quality.implementationFeasibilityConfidence.score }}%){% endif %}
+  - Budget Reliability Confidence: `{{ pkg.quality.budgetReliabilityConfidence.state }}`{% if pkg.quality.budgetReliabilityConfidence.score is not none %} ({{ pkg.quality.budgetReliabilityConfidence.score }}%){% endif %}
+
+{% if pkg.sectionOverrides.get('executiveSummary') %}
+### Author Notes
+{{ pkg.sectionOverrides['executiveSummary'] }}
+{% endif %}
+
+---
+
+## 2. Pilot Objectives and Scope
+
+- **Description:** {{ pkg.pilot.description or 'Not yet specified.' }}
+- **Primary Objectives:** {{ pkg.pilot.objectives | join('; ') if pkg.pilot.objectives else 'Not yet specified by project author.' }}
+- **Research Questions:** {{ pkg.pilot.researchQuestions | join('; ') if pkg.pilot.researchQuestions else 'None specified.' }}
+- **Intended Outcomes:** {{ pkg.pilot.intendedOutcomes | join('; ') if pkg.pilot.intendedOutcomes else 'Not yet specified.' }}
+- **Deployment Scope:** {{ pkg.pilot.deploymentScope or 'PILOT' }}
+- **Out of Scope / Guardrails:** This blueprint does not authorize physical works, certify legal compliance, commit procurement funds, or replace expert field verification.
+
+---
+
+## 3. Geographical and Site Profile
+
+- **Site Name:** {{ pkg.site.siteName }}
+- **Category / Domain:** {{ pkg.site.siteCategory }} / {{ pkg.site.environmentalDomain }}
+- **Spatial Validity:** `{{ 'VALID' if pkg.spatial.valid else 'INVALID / INCOMPLETE' }}`
+- **Source CRS:** {{ pkg.spatial.sourceCrs or 'Not specified' }}
+- **Metric Projected CRS:** {{ pkg.spatial.projectedCrs or 'Not computed' }}
+- **Centroid (WGS84 lat, lon):** {% if pkg.spatial.centroid %}{{ "%.6f"|format(pkg.spatial.centroid.latitude) }}, {{ "%.6f"|format(pkg.spatial.centroid.longitude) }}{% else %}Unavailable{% endif %}
+- **Geometry Types:** {{ pkg.spatial.geometryTypes | join(', ') if pkg.spatial.geometryTypes else 'None' }}
+- **Perimeter:** {% if pkg.spatial.perimeterKm is not none %}{{ "%.3f"|format(pkg.spatial.perimeterKm) }} km{% else %}Unavailable{% endif %}
+- **Spatial Warnings / Notes:**
+{% if pkg.spatial.warnings %}
+{% for w in pkg.spatial.warnings %}
+  - {{ w }}
+{% endfor %}
+{% else %}
+  - None recorded.
+{% endif %}
+
+{% if pkg.spatial.stationChecks %}
+### Monitoring Location Containment & Distance Checks
+| Station | Inside Boundary | Distance to Boundary (m) | Status | Assessment |
+| --- | --- | --- | --- | --- |
+{% for st in pkg.spatial.stationChecks %}
+| {{ st.name | md_cell }} | {{ st.insideBoundary | md_cell }} | {{ st.get('distanceToBoundaryM', '—') | md_cell }} | {{ st.get('stationStatus', '—') | md_cell }} | {{ st.get('suitabilityNote', '—') | md_cell }} |
+{% endfor %}
+{% endif %}
+
+{% if pkg.spatial.layerIntersections %}
+### Auxiliary Spatial Layer Intersections
+| Layer | Total Features | Intersecting Features | Overlap Area (km²) |
+| --- | --- | --- | --- |
+{% for aux in pkg.spatial.layerIntersections %}
+| {{ aux.layerName | md_cell }} | {{ aux.totalFeatures }} | {{ aux.intersectingFeatures }} | {{ aux.overlapAreaKm2 if aux.overlapAreaKm2 is not none else '—' }} |
+{% endfor %}
+{% endif %}
+
+---
+
+## 4. Environmental Baseline Summary
+
+> **Causal Disclaimer:** {{ pkg.baseline.causalDisclaimer }}
+
+{% if pkg.baseline.entries %}
+| Parameter | Domain | Value | Unit | Observed At | Method | QA/QC Status | Source | Interpretation |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+{% for e in pkg.baseline.entries %}
+| {{ e.parameterName | md_cell }} | {{ e.domain | md_cell }} | {{ e.value if e.value is not none else 'DATA NOT AVAILABLE' }} | {{ e.unit | md_cell }} | {{ e.observedAt | md_cell }} | {{ e.get('measurementMethod', '—') | md_cell }} | {{ e.status | md_cell }} | {{ e.dataSource | md_cell }} | {{ e.interpretation | md_cell }} |
+{% endfor %}
+{% else %}
+**DATA NOT AVAILABLE** — No baseline environmental observations were supplied for this site.
+{% endif %}
+
+{% if pkg.baseline.potentialConcerns %}
+### Potential Concerns Requiring Repeat Verification
+{% for c in pkg.baseline.potentialConcerns %}
+- {{ c }}
+{% endfor %}
+{% endif %}
+
+{% if pkg.baseline.monitoringPriorities %}
+### Identified Baseline Priorities
+{% for p in pkg.baseline.monitoringPriorities %}
+- {{ p }}
+{% endfor %}
+{% endif %}
+
+---
+
+## 5. Data Availability, Quality, and Limitations
+
+### Pre-Generation Validation Summary
+| Dimension | Status | Finding |
+| --- | --- | --- |
+{% for v in pkg.quality.preGenerationValidation %}
+| {{ v.dimension | md_cell }} | `{{ v.status }}` | {{ v.message | md_cell }} |
+{% endfor %}
+
+### Explicit Confidence Scoring Formulas
+- **Environmental Condition Confidence (`{{ pkg.quality.environmentalConditionConfidence.state }}`):** {{ pkg.quality.environmentalConditionConfidence.formula }}
+- **Implementation Feasibility Confidence (`{{ pkg.quality.implementationFeasibilityConfidence.state }}`):** {{ pkg.quality.implementationFeasibilityConfidence.formula }}
+- **Budget Reliability Confidence (`{{ pkg.quality.budgetReliabilityConfidence.state }}`):** {{ pkg.quality.budgetReliabilityConfidence.formula }}
+
+### Recorded Environmental Data Gaps
+{% for g in pkg.baseline.dataGaps %}
+- {{ g }}
+{% else %}
+- No additional candidate data gaps flagged.
+{% endfor %}
+
+---
+
+## 6. Monitoring Strategy
+
+{% include "monitoring_protocol_templates/protocol.md.j2" %}
+
+---
+
+## 7. Infrastructure and Resource Requirements
+
+- **Documented Items:** {{ pkg.infrastructure.totalDocumentedItems }} · **Operational:** {{ pkg.infrastructure.operationalCount }} · **Identified Gaps:** {{ pkg.infrastructure.gapCount }}
+
+{% if pkg.infrastructure.gaps %}
+| Item | Category | Status | Required | Available (Op.) | Shortfall | Priority | Proposed Resolution | Budget Dependency |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+{% for g in pkg.infrastructure.gaps %}
+| {{ g.name | md_cell }} | {{ g.category | md_cell }} | {{ g.status | md_cell }} | {{ g.required }} {{ g.unit | md_cell }} | {{ g.availableOperational }} | {{ g.shortfall }} | `{{ g.priority }}` | {{ g.proposedResolution | md_cell }} | {{ g.budgetDependency | md_cell }} |
+{% endfor %}
+{% else %}
+No infrastructure gaps documented (note: verify inventory completeness if zero items were entered).
+{% endif %}
+
+{% if pkg.infrastructure.alternatives %}
+### Trade-Off Alternatives
+{% for alt in pkg.infrastructure.alternatives %}
+- {{ alt }}
+{% endfor %}
+{% endif %}
+
+---
+
+## 8. Budget Summary and Financial Plan
+
+{% include "budget_templates/budget.md.j2" %}
+
+---
+
+## 9. Deployment Phases and Implementation Timeline
+
+{% include "implementation_plan_templates/plan.md.j2" %}
+
+---
+
+## 10. Operational Responsibilities
+
+| Role | Primary Responsibilities |
+| --- | --- |
+| Project Coordinator | Site access confirmation, infrastructure gap closure, cross-team schedule coordination |
+| Organization Administrator | Human verification of regulatory approvals, landowner access, and ethics permissions |
+| Research Lead | Baseline interpretation review, QA/QC sign-off, replication readiness assessment |
+| Monitoring Coordinator | Sampling protocol adherence, lab chain-of-custody, schedule tracking |
+| Field Technician | Instrument calibration, in-situ readings, field record logs |
+| Financial Contributor | Supplier quote verification, procurement approval, budget variance review |
+
+---
+
+## 11. Risks, Dependencies, and Safeguards
+
+{% include "risk_register_templates/risks.md.j2" %}
+
+---
+
+## 12. Replication Readiness Notes
+
+### Reusable Template Components
+{% for r in pkg.replicationReadiness.reusableComponents %}
+- {{ r }}
+{% endfor %}
+
+### Location-Specific Components (Must Be Recalculated for Every Target Site)
+{% for l in pkg.replicationReadiness.locationSpecificComponents %}
+- {{ l }}
+{% endfor %}
+
+### Replication Prerequisites
+{% for p in pkg.replicationReadiness.prerequisites %}
+- {{ p }}
+{% endfor %}
+
+---
+
+## 13. Pre-Deployment Checklist
+
+| Category | Checklist Item | Responsible Role | Status |
+| --- | --- | --- | --- |
+{% for item in pkg.checklist %}
+| {{ item.category | md_cell }} | {{ item.item | md_cell }} | {{ item.owner | md_cell }} | `{{ item.status }}` |
+{% endfor %}
+
+---
+
+## 14. Key Assumptions
+
+{% for a in pkg.assumptions %}
+- {{ a }}
+{% endfor %}
+
+---
+
+## 15. References and Data Sources
+
+{% if pkg.references %}
+| Source Module | Record ID | Title | Observed At | Quality Status | Availability |
+| --- | --- | --- | --- | --- | --- |
+{% for ref in pkg.references %}
+| {{ ref.sourceModule | md_cell }} | {{ ref.sourceRecordId | md_cell }} | {{ ref.title | md_cell }} | {{ ref.observedAt | md_cell }} | {{ ref.qualityStatus | md_cell }} | {{ ref.availability | md_cell }} |
+{% endfor %}
+{% else %}
+No external EcoSphere source records linked. All entries reflect user-supplied inputs only.
+{% endif %}

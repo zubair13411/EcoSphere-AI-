@@ -1,0 +1,236 @@
+@import "tailwindcss";
+@import "./styles/tokens.css";
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--color-bg-canvas);
+    color: var(--color-text-primary);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    scroll-behavior: smooth;
+    overscroll-behavior-y: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+  }
+
+  body {
+    margin: 0;
+    background-color: var(--color-bg-canvas);
+    color: var(--color-text-primary);
+    font-size: var(--text-body-m-size);
+    line-height: var(--text-body-m-lh);
+    overflow-x: clip;
+  }
+
+  /* Focus ring: never removed, never animated (§6.3, §17) */
+  :focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+  }
+
+  /* Links underlined in body text (§4.2) */
+  a.prose-link {
+    color: var(--color-link);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+}
+
+/* ==========================================================================
+   Typography Utility Classes (§5.1, §5.2)
+   ========================================================================== */
+.type-hero-monolith {
+  font-family: var(--font-display);
+  font-size: clamp(3.4rem, 12.2vw, 12.5rem);
+  line-height: 0.86;
+  font-weight: 700;
+  letter-spacing: -0.055em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.type-display-xl {
+  font-family: var(--font-display);
+  font-size: var(--text-display-xl-size);
+  line-height: var(--text-display-xl-lh);
+  font-weight: 600;
+  letter-spacing: -0.04em;
+  text-wrap: balance;
+}
+
+.type-display-l {
+  font-family: var(--font-display);
+  font-size: var(--text-display-l-size);
+  line-height: var(--text-display-l-lh);
+  font-weight: 600;
+  letter-spacing: -0.035em;
+  text-wrap: balance;
+}
+
+.type-display-m {
+  font-family: var(--font-display);
+  font-size: var(--text-display-m-size);
+  line-height: var(--text-display-m-lh);
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  text-wrap: balance;
+}
+
+.type-display-s {
+  font-family: var(--font-display);
+  font-size: var(--text-display-s-size);
+  line-height: var(--text-display-s-lh);
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+
+.type-heading-m {
+  font-family: var(--font-sans);
+  font-size: var(--text-heading-m-size);
+  line-height: var(--text-heading-m-lh);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+
+.type-heading-s {
+  font-family: var(--font-sans);
+  font-size: var(--text-heading-s-size);
+  line-height: var(--text-heading-s-lh);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.type-body-l {
+  font-family: var(--font-sans);
+  font-size: var(--text-body-l-size);
+  line-height: var(--text-body-l-lh);
+  font-weight: 400;
+}
+
+.type-body-m {
+  font-family: var(--font-sans);
+  font-size: var(--text-body-m-size);
+  line-height: var(--text-body-m-lh);
+  font-weight: 400;
+}
+
+.type-body-s {
+  font-family: var(--font-sans);
+  font-size: var(--text-body-s-size);
+  line-height: var(--text-body-s-lh);
+  font-weight: 400;
+}
+
+.type-label {
+  font-family: var(--font-sans);
+  font-size: var(--text-label-size);
+  line-height: var(--text-label-lh);
+  font-weight: 500;
+}
+
+.type-eyebrow {
+  font-family: var(--font-mono);
+  font-size: var(--text-eyebrow-size);
+  line-height: var(--text-eyebrow-lh);
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+}
+
+.type-metric-l {
+  font-family: var(--font-sans);
+  font-size: var(--text-metric-l-size);
+  line-height: var(--text-metric-l-lh);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+.type-metric-m {
+  font-family: var(--font-sans);
+  font-size: var(--text-metric-m-size);
+  line-height: var(--text-metric-m-lh);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+.type-mono-s {
+  font-family: var(--font-mono);
+  font-size: var(--text-mono-s-size);
+  line-height: var(--text-mono-s-lh);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+.tabular-nums-lining {
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+/* ==========================================================================
+   Hatch & Skeleton Patterns (§4.3, §6.3, §15.3)
+   ========================================================================== */
+.pattern-hatch-simulated {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    transparent,
+    transparent 5px,
+    color-mix(in srgb, var(--color-simulated) 11%, transparent) 5px,
+    color-mix(in srgb, var(--color-simulated) 11%, transparent) 10px
+  );
+}
+
+@keyframes skeleton-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.skeleton-shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--color-bg-sunken) 25%,
+    color-mix(in srgb, var(--color-bg-surface) 75%, var(--color-bg-sunken)) 50%,
+    var(--color-bg-sunken) 75%
+  );
+  background-size: 200% 100%;
+  animation: skeleton-shimmer 1.4s var(--ease-standard) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-shimmer {
+    animation: none;
+    background: var(--color-bg-sunken);
+  }
+}
+
+[data-reduced-motion="true"] .skeleton-shimmer {
+  animation: none;
+  background: var(--color-bg-sunken);
+}
+
+[data-reduced-motion="true"] *,
+[data-reduced-motion="true"] *::before,
+[data-reduced-motion="true"] *::after {
+  transition-duration: 0ms !important;
+  animation-duration: 0.001ms !important;
+}
+
+[data-high-contrast-focus="true"] :focus-visible {
+  outline: 3px solid var(--color-focus);
+  outline-offset: 3px;
+}
+
+/* Dark surface optical compensation (§1.D) */
+.surface-dark,
+[data-surface="dark"] {
+  letter-spacing: 0.005em;
+}

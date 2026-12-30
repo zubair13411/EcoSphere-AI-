@@ -1,0 +1,16 @@
+**Scheduling Note:** {{ pkg.deployment.dateNote }}
+
+{% for ph in pkg.deployment.phases %}
+### {{ ph.phase }} ({{ ph.taskCount }} task(s), est. {{ ph.estimatedDurationDays }} day(s))
+| ID | Task | Responsible Role | Est. Days | Depends On | Completion Criteria | Status |
+| --- | --- | --- | --- | --- | --- | --- |
+{% for t in ph.tasks %}
+| `{{ t.id }}` | {{ t.title | md_cell }} | {{ t.responsibleRole | md_cell }} | {{ t.durationDays }} | {{ t.dependsOn | join(', ') if t.dependsOn else 'None' }} | {{ t.completionCriteria | md_cell }} | `{{ t.status }}` |
+{% endfor %}
+
+{% endfor %}
+
+### Critical Dependencies
+{% for dep in pkg.deployment.criticalDependencies %}
+- {{ dep }}
+{% endfor %}

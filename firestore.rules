@@ -1,0 +1,812 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny everything unless explicitly allowed
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -----------------------------------------------------------------------
+    // Global Security Primitives (Eight Pillars)
+    // -----------------------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'hossainzubair000@gmail.com'
+      );
+    }
+
+    function isReviewer() {
+      return isAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/reviewers/$(request.auth.uid))
+      );
+    }
+
+    function isResearcher() {
+      return isAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/researchers/$(request.auth.uid))
+      );
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidTagArray(arr, maxCount) {
+      return arr is list && arr.size() <= maxCount && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 64));
+    }
+
+    // -----------------------------------------------------------------------
+    // Validation Blueprints
+    // -----------------------------------------------------------------------
+    function isValidUserPublic(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'isActive', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'avatarPreset', 'isActive', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && isBoundedString(data.displayName, 2, 60)
+        && (!('avatarPreset' in data) || data.avatarPreset in ['initials', 'contour', 'eucalyptus', 'ochre'])
+        && data.isActive is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'preferencesJson', 'consentAcceptedAt', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && isBoundedString(data.email, 3, 180)
+        && (!('preferencesJson' in data) || (data.preferencesJson is string && data.preferencesJson.size() <= 8000))
+        && (!('consentAcceptedAt' in data) || data.consentAcceptedAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'onboardingStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'bio',
+          'areaOfInterest',
+          'affiliation',
+          'environmentalInterests',
+          'participationPreferences',
+          'publicResearchProfile',
+          'onboardingStatus',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && isBoundedString(data.displayName, 2, 60)
+        && (!('bio' in data) || (data.bio is string && data.bio.size() <= 400))
+        && (!('areaOfInterest' in data) || (data.areaOfInterest is string && data.areaOfInterest.size() <= 120))
+        && (!('affiliation' in data) || (data.affiliation is string && data.affiliation.size() <= 120))
+        && (!('environmentalInterests' in data) || isValidTagArray(data.environmentalInterests, 10))
+        && (!('participationPreferences' in data) || isValidTagArray(data.participationPreferences, 10))
+        && (!('publicResearchProfile' in data) || data.publicResearchProfile is bool)
+        && data.onboardingStatus in ['not_started', 'in_progress', 'completed', 'skipped']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoleAssignment(data) {
+      return data.keys().hasAll(['uid', 'role', 'grantedBy', 'grantedAt'])
+        && data.keys().hasOnly(['uid', 'role', 'grantedBy', 'grantedAt'])
+        && isValidId(data.uid)
+        && data.role in ['researcher', 'reviewer', 'admin']
+        && isValidId(data.grantedBy)
+        && data.grantedAt is timestamp;
+    }
+
+    function isValidRoleAccessRequest(data) {
+      return data.keys().hasAll(['id', 'requesterUid', 'requestedRole', 'rationale', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'requesterUid', 'requestedRole', 'rationale', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.requesterUid)
+        && data.requestedRole in ['researcher', 'reviewer']
+        && isBoundedString(data.rationale, 10, 800)
+        && data.status in ['PENDING', 'APPROVED', 'REJECTED']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReport(data) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'ownerDisplay', 'title', 'category', 'status', 'origin', 'observedAt', 'isDemo', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerUid', 'ownerDisplay', 'title', 'category', 'description', 'status', 'origin',
+          'observedAt', 'publicPrecisionM', 'publicLocationLabel', 'publicLat', 'publicLng',
+          'evidenceIds', 'isDemo', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerUid)
+        && isBoundedString(data.ownerDisplay, 1, 80)
+        && isBoundedString(data.title, 3, 160)
+        && data.category in ['water', 'air', 'soil', 'waste', 'land', 'trees', 'biodiversity', 'noise', 'other']
+        && (!('description' in data) || (data.description is string && data.description.size() <= 4000))
+        && data.status in [
+          'DRAFT', 'SUBMITTED', 'UNDER_REVIEW', 'NEEDS_INFORMATION', 'ADDITIONAL_INFORMATION_REQUESTED',
+          'RESUBMITTED', 'VERIFIED', 'COMMUNITY_VERIFIED', 'REJECTED', 'NOT_VERIFIED', 'DUPLICATE', 'WITHDRAWN'
+        ]
+        && data.origin in ['COMMUNITY_REPORTED', 'MEASURED', 'IMPORTED']
+        && isBoundedString(data.observedAt, 10, 40)
+        && (!('publicPrecisionM' in data) || (data.publicPrecisionM is number && data.publicPrecisionM >= 250))
+        && (!('publicLocationLabel' in data) || (data.publicLocationLabel is string && data.publicLocationLabel.size() <= 160))
+        && (!('publicLat' in data) || data.publicLat is number)
+        && (!('publicLng' in data) || data.publicLng is number)
+        && (!('evidenceIds' in data) || isValidTagArray(data.evidenceIds, 6))
+        && data.isDemo == false
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReportPrivateData(data) {
+      return data.keys().hasAll(['reportId', 'ownerUid', 'updatedAt'])
+        && data.keys().hasOnly(['reportId', 'ownerUid', 'exactLat', 'exactLng', 'internalReviewerNotes', 'updatedAt'])
+        && isValidId(data.reportId)
+        && isValidId(data.ownerUid)
+        && (!('exactLat' in data) || data.exactLat is number)
+        && (!('exactLng' in data) || data.exactLng is number)
+        && (!('internalReviewerNotes' in data) || (data.internalReviewerNotes is string && data.internalReviewerNotes.size() <= 2000))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEvidenceMetadata(data) {
+      return data.keys().hasAll([
+          'id', 'reportId', 'ownerUid', 'safeStorageName', 'mimeType', 'sizeBytes', 'sha256', 'exifStripped', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'reportId', 'ownerUid', 'safeStorageName', 'mimeType', 'sizeBytes', 'sha256', 'exifStripped',
+          'originalStoragePath', 'publicStoragePath', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.reportId)
+        && isValidId(data.ownerUid)
+        && isBoundedString(data.safeStorageName, 3, 120)
+        && data.mimeType in ['image/jpeg', 'image/png', 'image/webp', 'application/pdf']
+        && data.sizeBytes is number && data.sizeBytes > 0 && data.sizeBytes <= 5242880
+        && data.sha256 is string && data.sha256.size() == 64 && data.sha256.matches('^[a-f0-9]{64}$')
+        && data.exifStripped is bool
+        && (!('originalStoragePath' in data) || (data.originalStoragePath is string && data.originalStoragePath.size() <= 300))
+        && (!('publicStoragePath' in data) || (data.publicStoragePath is string && data.publicStoragePath.size() <= 300))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidVerificationCase(data) {
+      return data.keys().hasAll([
+          'id', 'reportId', 'reportOwnerUid', 'reportVersion', 'status', 'assignedReviewerIds', 'priority', 'openedAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'reportId', 'reportOwnerUid', 'reportVersion', 'status', 'assignedReviewerIds', 'priority', 'openedAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.reportId)
+        && isValidId(data.reportOwnerUid)
+        && data.reportVersion is number && data.reportVersion >= 1
+        && data.status in ['QUEUED', 'UNDER_REVIEW', 'CONSENSUS_REACHED', 'DISPUTED', 'ESCALATED', 'RESOLVED']
+        && isValidTagArray(data.assignedReviewerIds, 20)
+        && data.priority in ['URGENT', 'HIGH', 'NORMAL', 'LOW']
+        && data.openedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVerificationReview(data) {
+      return data.keys().hasAll([
+          'id', 'verificationCaseId', 'reportId', 'reviewerUid', 'reviewerRole', 'decision', 'explanation', 'isImmutable', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'verificationCaseId', 'reportId', 'reviewerUid', 'reviewerRole', 'decision', 'explanation', 'isImmutable', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.verificationCaseId)
+        && isValidId(data.reportId)
+        && isValidId(data.reviewerUid)
+        && data.reviewerRole in ['reviewer', 'admin']
+        && data.decision in ['SUPPORT', 'DO_NOT_SUPPORT', 'INSUFFICIENT_EVIDENCE', 'NEEDS_INFO', 'DUPLICATE', 'MISLEADING']
+        && isBoundedString(data.explanation, 10, 2000)
+        && data.isImmutable == true
+        && data.createdAt is timestamp;
+    }
+
+    function isValidTrustScore(data) {
+      return data.keys().hasAll(['id', 'reportId', 'band', 'versionNumber', 'confidence', 'algorithmVersion', 'calculatedAt'])
+        && data.keys().hasOnly(['id', 'reportId', 'score', 'band', 'versionNumber', 'confidence', 'algorithmVersion', 'calculatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.reportId)
+        && (!('score' in data) || data.score == null || (data.score is number && data.score >= 0 && data.score <= 100))
+        && data.band in ['Limited', 'Partial', 'Strong', 'Insufficient Data']
+        && data.versionNumber is number && data.versionNumber >= 1
+        && data.confidence in ['HIGH', 'MEDIUM', 'LOW', 'INSUFFICIENT_DATA']
+        && isBoundedString(data.algorithmVersion, 1, 40)
+        && data.calculatedAt is timestamp;
+    }
+
+    function isValidDispute(data) {
+      return data.keys().hasAll(['id', 'reportId', 'submittedByUid', 'reason', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'reportId', 'submittedByUid', 'reason', 'status', 'resolution', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.reportId)
+        && isValidId(data.submittedByUid)
+        && isBoundedString(data.reason, 10, 2000)
+        && data.status in ['OPEN', 'UNDER_REVIEW', 'RESOLVED_REOPENED', 'DISMISSED']
+        && (!('resolution' in data) || (data.resolution is string && data.resolution.size() <= 2000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAppeal(data) {
+      return data.keys().hasAll(['id', 'reportId', 'appellantUid', 'grounds', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'reportId', 'disputeId', 'appellantUid', 'grounds', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.reportId)
+        && (!('disputeId' in data) || isValidId(data.disputeId))
+        && isValidId(data.appellantUid)
+        && isBoundedString(data.grounds, 10, 2000)
+        && data.status in ['SUBMITTED', 'UNDER_REVIEW', 'UPHELD', 'DENIED']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditEvent(data) {
+      return data.keys().hasAll(['id', 'actorUid', 'action', 'targetId', 'createdAt'])
+        && data.keys().hasOnly(['id', 'actorUid', 'action', 'targetId', 'reason', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.actorUid)
+        && isBoundedString(data.action, 2, 80)
+        && isValidId(data.targetId)
+        && (!('reason' in data) || (data.reason is string && data.reason.size() <= 500))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidDevice(data) {
+      return data.keys().hasAll([
+          'deviceId', 'deviceName', 'deviceType', 'ownerUid', 'category', 'operationalStatus', 'calibrationStatus', 'protocol', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'deviceId', 'deviceName', 'deviceType', 'manufacturer', 'model', 'ownerUid', 'deploymentOrganization',
+          'category', 'operationalStatus', 'calibrationStatus', 'protocol', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.deviceId)
+        && isBoundedString(data.deviceName, 2, 120)
+        && isBoundedString(data.deviceType, 2, 80)
+        && (!('manufacturer' in data) || (data.manufacturer is string && data.manufacturer.size() <= 80))
+        && (!('model' in data) || (data.model is string && data.model.size() <= 80))
+        && isValidId(data.ownerUid)
+        && (!('deploymentOrganization' in data) || (data.deploymentOrganization is string && data.deploymentOrganization.size() <= 120))
+        && data.category in ['water', 'air', 'soil', 'temperature', 'humidity', 'noise', 'waste', 'other']
+        && data.operationalStatus in ['ONLINE', 'DELAYED', 'OFFLINE', 'NEVER_CONNECTED', 'DISABLED', 'MANUAL']
+        && data.calibrationStatus in ['VALIDATED', 'EXPIRED', 'UNCALIBRATED', 'PENDING_VALIDATION']
+        && data.protocol in ['HTTPS_REST', 'MQTT', 'MANUAL', 'PROVIDER_ADAPTER']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMeasurement(data) {
+      return data.keys().hasAll([
+          'id', 'deviceId', 'measurementId', 'ownerUid', 'measurementType', 'unit', 'validationStatus', 'dataOrigin', 'measuredAt', 'receivedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'deviceId', 'measurementId', 'ownerUid', 'measurementType', 'value', 'unit',
+          'validationStatus', 'dataOrigin', 'measuredAt', 'receivedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.deviceId)
+        && isValidId(data.measurementId)
+        && isValidId(data.ownerUid)
+        && isBoundedString(data.measurementType, 1, 64)
+        && (!('value' in data) || data.value == null || data.value is number)
+        && data.unit is string && data.unit.size() <= 32
+        && data.validationStatus in ['VALIDATED', 'PENDING_VALIDATION', 'SUSPECT', 'INVALID', 'UNCALIBRATED', 'UNAVAILABLE']
+        && data.dataOrigin in [
+          'REAL_SENSOR_DATA', 'OFFICIAL_EXTERNAL_DATA', 'COMMUNITY_REPORTED_DATA',
+          'MANUAL_OBSERVATION', 'CALCULATED_DATA', 'SIMULATED_DATA', 'DEMO_DATA', 'UNAVAILABLE_DATA'
+        ]
+        && isBoundedString(data.measuredAt, 10, 40)
+        && data.receivedAt is timestamp;
+    }
+
+    function isValidCalibration(data) {
+      return data.keys().hasAll([
+          'id', 'deviceId', 'ownerUid', 'calibrationDate', 'method', 'referenceStandard', 'responsibleEntity', 'result', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'deviceId', 'ownerUid', 'calibrationDate', 'validUntil', 'method', 'referenceStandard', 'responsibleEntity', 'result', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.deviceId)
+        && isValidId(data.ownerUid)
+        && isBoundedString(data.calibrationDate, 10, 40)
+        && (!('validUntil' in data) || (data.validUntil is string && data.validUntil.size() <= 40))
+        && isBoundedString(data.method, 2, 200)
+        && isBoundedString(data.referenceStandard, 2, 200)
+        && isBoundedString(data.responsibleEntity, 2, 120)
+        && data.result in ['PASSED', 'ADJUSTED', 'FAILED', 'UNVERIFIED']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAlert(data) {
+      return data.keys().hasAll(['id', 'deviceId', 'ownerUid', 'conditionType', 'severity', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'deviceId', 'ownerUid', 'conditionType', 'severity', 'status', 'sourceMeasurementId', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.deviceId)
+        && isValidId(data.ownerUid)
+        && data.conditionType in [
+          'THRESHOLD_EXCEEDANCE', 'SUDDEN_CHANGE', 'REPEATED_ABNORMAL', 'COMM_FAILURE',
+          'MISSING_TELEMETRY', 'CALIBRATION_EXPIRED', 'QUALITY_DEGRADATION'
+        ]
+        && data.severity in ['INFO', 'WARNING', 'HIGH']
+        && data.status in ['OPEN', 'ACKNOWLEDGED', 'RESOLVED']
+        && (!('sourceMeasurementId' in data) || isValidId(data.sourceMeasurementId))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['id', 'recipientUid', 'type', 'title', 'summary', 'link', 'createdAt'])
+        && data.keys().hasOnly(['id', 'recipientUid', 'type', 'title', 'summary', 'link', 'createdAt', 'readAt'])
+        && isValidId(data.id)
+        && isValidId(data.recipientUid)
+        && data.type in ['verification', 'station', 'intervention', 'system', 'report', 'alert']
+        && isBoundedString(data.title, 1, 160)
+        && data.summary is string && data.summary.size() <= 600
+        && data.link is string && data.link.size() <= 240
+        && data.createdAt is timestamp
+        && (!('readAt' in data) || data.readAt is timestamp);
+    }
+
+    // -----------------------------------------------------------------------
+    // Collection Match Blocks
+    // -----------------------------------------------------------------------
+
+    // 1. Users (Split Collection for PII isolation)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isSignedIn();
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isVerifiedUser() && isOwner(userId)
+        && isValidUserPublic(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isVerifiedUser()
+        && isValidUserPublic(incoming())
+        && (isOwner(userId) || isAdmin())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'avatarPreset', 'isActive', 'updatedAt']);
+      allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create: if isValidId(userId) && isValidId(docId) && isVerifiedUser() && isOwner(userId)
+          && isValidUserPrivateInfo(incoming())
+          && incoming().uid == userId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(docId) && isVerifiedUser()
+          && isValidUserPrivateInfo(incoming())
+          && (isOwner(userId) || isAdmin())
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'preferencesJson', 'consentAcceptedAt', 'createdAt', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+      }
+    }
+
+    // 2. User Workspace Profiles (no RBAC roles field allowed here)
+    match /userProfiles/{userId} {
+      allow get: if isValidId(userId) && (
+        isOwner(userId) || isAdmin() || (isSignedIn() && existing().publicResearchProfile == true)
+      );
+      allow list: if isAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
+      allow create: if isValidId(userId) && isVerifiedUser() && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isVerifiedUser()
+        && isValidUserProfile(incoming())
+        && (isOwner(userId) || isAdmin())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'bio', 'areaOfInterest', 'affiliation', 'environmentalInterests',
+          'participationPreferences', 'publicResearchProfile', 'onboardingStatus', 'updatedAt'
+        ]);
+      allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
+    }
+
+    // 3. Authoritative RBAC Role Lookup Collections (Admin-only writes)
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isAdmin()
+        && isValidRoleAssignment(incoming())
+        && incoming().uid == userId
+        && incoming().role == 'admin'
+        && incoming().grantedAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    match /reviewers/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isAdmin()
+        && isValidRoleAssignment(incoming())
+        && incoming().uid == userId
+        && incoming().role == 'reviewer'
+        && incoming().grantedAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    match /researchers/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isAdmin()
+        && isValidRoleAssignment(incoming())
+        && incoming().uid == userId
+        && incoming().role == 'researcher'
+        && incoming().grantedAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // 4. Role Access Requests (User submits PENDING; only Admin approves/rejects)
+    match /roleAccessRequests/{requestId} {
+      allow get: if isValidId(requestId) && isSignedIn() && (existing().requesterUid == request.auth.uid || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && existing().requesterUid == request.auth.uid);
+      allow create: if isValidId(requestId) && isVerifiedUser()
+        && isValidRoleAccessRequest(incoming())
+        && incoming().id == requestId
+        && incoming().requesterUid == request.auth.uid
+        && incoming().status == 'PENDING'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(requestId) && isAdmin()
+        && isValidRoleAccessRequest(incoming())
+        && incoming().id == existing().id
+        && incoming().requesterUid == existing().requesterUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isValidId(requestId) && isAdmin();
+    }
+
+    // 5. Environmental Reports & Private Data Subcollection
+    match /environmentalReports/{reportId} {
+      allow get: if isValidId(reportId) && isSignedIn() && (
+        existing().ownerUid == request.auth.uid ||
+        isReviewer() ||
+        existing().status in ['SUBMITTED', 'UNDER_REVIEW', 'VERIFIED', 'COMMUNITY_VERIFIED']
+      );
+      allow list: if isReviewer() || (
+        isSignedIn() && (
+          existing().ownerUid == request.auth.uid ||
+          existing().status in ['SUBMITTED', 'UNDER_REVIEW', 'VERIFIED', 'COMMUNITY_VERIFIED']
+        )
+      );
+      allow create: if isValidId(reportId) && isVerifiedUser()
+        && isValidReport(incoming())
+        && incoming().id == reportId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().status in ['DRAFT', 'SUBMITTED']
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(reportId) && isVerifiedUser()
+        && isValidReport(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().ownerUid == request.auth.uid &&
+            !(existing().status in ['VERIFIED', 'COMMUNITY_VERIFIED', 'REJECTED', 'WITHDRAWN']) &&
+            incoming().status in ['DRAFT', 'SUBMITTED', 'RESUBMITTED', 'WITHDRAWN'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'category', 'description', 'status', 'observedAt',
+              'publicPrecisionM', 'publicLocationLabel', 'publicLat', 'publicLng', 'evidenceIds', 'updatedAt'
+            ])
+          ) ||
+          (
+            isReviewer() &&
+            existing().ownerUid != request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(reportId) && (
+        isAdmin() || (isVerifiedUser() && existing().ownerUid == request.auth.uid && existing().status == 'DRAFT')
+      );
+
+      match /privateData/{docId} {
+        allow get: if isValidId(reportId) && isValidId(docId) && isSignedIn() && (
+          existing().ownerUid == request.auth.uid || isReviewer()
+        );
+        allow list: if isReviewer() || (isSignedIn() && existing().ownerUid == request.auth.uid);
+        allow create: if isValidId(reportId) && isValidId(docId) && isVerifiedUser()
+          && isValidReportPrivateData(incoming())
+          && incoming().reportId == reportId
+          && incoming().ownerUid == request.auth.uid
+          && exists(/databases/$(database)/documents/environmentalReports/$(reportId))
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(reportId) && isValidId(docId) && isVerifiedUser()
+          && isValidReportPrivateData(incoming())
+          && incoming().reportId == existing().reportId
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().updatedAt == request.time
+          && (
+            (existing().ownerUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['exactLat', 'exactLng', 'updatedAt'])) ||
+            (isReviewer() && incoming().diff(existing()).affectedKeys().hasOnly(['internalReviewerNotes', 'updatedAt']))
+          );
+        allow delete: if isValidId(reportId) && isValidId(docId) && isAdmin();
+      }
+    }
+
+    // 6. Evidence Metadata
+    match /evidenceMetadata/{evidenceId} {
+      allow get: if isValidId(evidenceId) && isSignedIn() && (
+        existing().ownerUid == request.auth.uid || isReviewer()
+      );
+      allow list: if isReviewer() || (isSignedIn() && existing().ownerUid == request.auth.uid);
+      allow create: if isValidId(evidenceId) && isVerifiedUser()
+        && isValidEvidenceMetadata(incoming())
+        && incoming().id == evidenceId
+        && incoming().ownerUid == request.auth.uid
+        && exists(/databases/$(database)/documents/environmentalReports/$(incoming().reportId))
+        && get(/databases/$(database)/documents/environmentalReports/$(incoming().reportId)).data.ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(evidenceId) && (
+        isAdmin() || (isVerifiedUser() && existing().ownerUid == request.auth.uid)
+      );
+    }
+
+    // 7. Verification Cases & Immutable Reviews
+    match /verificationCases/{caseId} {
+      allow get: if isValidId(caseId) && isSignedIn() && (
+        existing().reportOwnerUid == request.auth.uid || isReviewer()
+      );
+      allow list: if isReviewer() || (isSignedIn() && existing().reportOwnerUid == request.auth.uid);
+      allow create: if isValidId(caseId) && isVerifiedUser()
+        && isValidVerificationCase(incoming())
+        && incoming().id == caseId
+        && exists(/databases/$(database)/documents/environmentalReports/$(incoming().reportId))
+        && (isReviewer() || incoming().reportOwnerUid == request.auth.uid)
+        && incoming().openedAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(caseId) && isReviewer()
+        && isValidVerificationCase(incoming())
+        && incoming().id == existing().id
+        && incoming().reportId == existing().reportId
+        && incoming().reportOwnerUid == existing().reportOwnerUid
+        && incoming().openedAt == existing().openedAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['reportVersion', 'status', 'assignedReviewerIds', 'priority', 'updatedAt']);
+      allow delete: if isValidId(caseId) && isAdmin();
+    }
+
+    match /verificationReviews/{reviewId} {
+      allow get: if isValidId(reviewId) && isSignedIn() && (
+        isReviewer() ||
+        get(/databases/$(database)/documents/environmentalReports/$(existing().reportId)).data.ownerUid == request.auth.uid
+      );
+      allow list: if isReviewer() || (isSignedIn() && existing().reviewerUid == request.auth.uid);
+      allow create: if isValidId(reviewId) && isReviewer()
+        && isValidVerificationReview(incoming())
+        && incoming().id == reviewId
+        && incoming().reviewerUid == request.auth.uid
+        && exists(/databases/$(database)/documents/environmentalReports/$(incoming().reportId))
+        // Author Self-Review Block enforced directly in security rules
+        && get(/databases/$(database)/documents/environmentalReports/$(incoming().reportId)).data.ownerUid != request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // 8. TrustScore & Immutable Version History
+    match /trustScores/{reportId} {
+      allow get: if isValidId(reportId) && isSignedIn();
+      allow list: if isReviewer();
+      allow create, update: if isValidId(reportId) && isReviewer()
+        && isValidTrustScore(incoming())
+        && incoming().reportId == reportId
+        && incoming().calculatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /trustScoreHistory/{historyId} {
+      allow get: if isValidId(historyId) && isSignedIn();
+      allow list: if isReviewer();
+      allow create: if isValidId(historyId) && isReviewer()
+        && isValidTrustScore(incoming())
+        && incoming().id == historyId
+        && incoming().calculatedAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // 9. Disputes & Appeals
+    match /disputes/{disputeId} {
+      allow get: if isValidId(disputeId) && isSignedIn() && (
+        existing().submittedByUid == request.auth.uid || isReviewer()
+      );
+      allow list: if isReviewer() || (isSignedIn() && existing().submittedByUid == request.auth.uid);
+      allow create: if isValidId(disputeId) && isVerifiedUser()
+        && isValidDispute(incoming())
+        && incoming().id == disputeId
+        && incoming().submittedByUid == request.auth.uid
+        && incoming().status == 'OPEN'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(disputeId) && isReviewer()
+        && existing().submittedByUid != request.auth.uid
+        && isValidDispute(incoming())
+        && incoming().id == existing().id
+        && incoming().reportId == existing().reportId
+        && incoming().submittedByUid == existing().submittedByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolution', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /appeals/{appealId} {
+      allow get: if isValidId(appealId) && isSignedIn() && (
+        existing().appellantUid == request.auth.uid || isReviewer()
+      );
+      allow list: if isReviewer() || (isSignedIn() && existing().appellantUid == request.auth.uid);
+      allow create: if isValidId(appealId) && isVerifiedUser()
+        && isValidAppeal(incoming())
+        && incoming().id == appealId
+        && incoming().appellantUid == request.auth.uid
+        && incoming().status == 'SUBMITTED'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(appealId) && isReviewer()
+        && existing().appellantUid != request.auth.uid
+        && isValidAppeal(incoming())
+        && incoming().id == existing().id
+        && incoming().reportId == existing().reportId
+        && incoming().appellantUid == existing().appellantUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // 10. Append-Only Audit Events
+    match /auditEvents/{eventId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(eventId) && isVerifiedUser()
+        && isValidAuditEvent(incoming())
+        && incoming().id == eventId
+        && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // 11. Environmental Device Registry, Telemetry Measurements, Calibration & Alerts
+    match /environmentalDevices/{deviceId} {
+      allow get: if isValidId(deviceId) && isSignedIn() && (
+        existing().ownerUid == request.auth.uid || isResearcher()
+      );
+      allow list: if isResearcher() || (isSignedIn() && existing().ownerUid == request.auth.uid);
+      allow create: if isValidId(deviceId) && isResearcher()
+        && isValidDevice(incoming())
+        && incoming().deviceId == deviceId
+        && (incoming().ownerUid == request.auth.uid || isAdmin())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(deviceId) && (isAdmin() || (isResearcher() && existing().ownerUid == request.auth.uid))
+        && isValidDevice(incoming())
+        && incoming().deviceId == existing().deviceId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'deviceName', 'deviceType', 'manufacturer', 'model', 'deploymentOrganization',
+          'category', 'operationalStatus', 'calibrationStatus', 'protocol', 'updatedAt'
+        ]);
+      allow delete: if isValidId(deviceId) && isAdmin();
+    }
+
+    match /environmentalMeasurements/{measurementId} {
+      allow get: if isValidId(measurementId) && isSignedIn();
+      allow list: if isResearcher() || (isSignedIn() && existing().ownerUid == request.auth.uid);
+      allow create: if isValidId(measurementId) && isResearcher()
+        && isValidMeasurement(incoming())
+        && incoming().id == measurementId
+        && (incoming().ownerUid == request.auth.uid || isAdmin())
+        && incoming().receivedAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /calibrationRecords/{calibrationId} {
+      allow get: if isValidId(calibrationId) && isSignedIn() && (
+        existing().ownerUid == request.auth.uid || isResearcher()
+      );
+      allow list: if isResearcher() || (isSignedIn() && existing().ownerUid == request.auth.uid);
+      allow create: if isValidId(calibrationId) && isResearcher()
+        && isValidCalibration(incoming())
+        && incoming().id == calibrationId
+        && exists(/databases/$(database)/documents/environmentalDevices/$(incoming().deviceId))
+        && (incoming().ownerUid == request.auth.uid || isAdmin())
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /environmentalAlerts/{alertId} {
+      allow get: if isValidId(alertId) && isSignedIn() && (
+        existing().ownerUid == request.auth.uid || isResearcher() || isReviewer()
+      );
+      allow list: if isResearcher() || isReviewer() || (isSignedIn() && existing().ownerUid == request.auth.uid);
+      allow create: if isValidId(alertId) && isResearcher()
+        && isValidAlert(incoming())
+        && incoming().id == alertId
+        && incoming().status == 'OPEN'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(alertId) && (isResearcher() || isReviewer() || existing().ownerUid == request.auth.uid)
+        && isValidAlert(incoming())
+        && incoming().id == existing().id
+        && incoming().deviceId == existing().deviceId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isValidId(alertId) && isAdmin();
+    }
+
+    // 12. User-Scoped Notifications
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && isSignedIn() && (
+        existing().recipientUid == request.auth.uid || isAdmin()
+      );
+      allow list: if isAdmin() || (isSignedIn() && existing().recipientUid == request.auth.uid);
+      allow create: if isValidId(notificationId) && isVerifiedUser()
+        && isValidNotification(incoming())
+        && incoming().id == notificationId
+        && (incoming().recipientUid == request.auth.uid || isReviewer() || isAdmin())
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(notificationId) && isVerifiedUser()
+        && isValidNotification(incoming())
+        && (existing().recipientUid == request.auth.uid || isAdmin())
+        && incoming().id == existing().id
+        && incoming().recipientUid == existing().recipientUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['readAt']);
+      allow delete: if isValidId(notificationId) && (existing().recipientUid == request.auth.uid || isAdmin());
+    }
+  }
+}

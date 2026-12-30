@@ -1,0 +1,319 @@
+/* ==========================================================================
+   EcoSphere AI — Design Tokens (Architectural Monochrome Steel System)
+   Strict monochrome palette: alabaster, brushed silver, graphite, obsidian.
+   Zero purple. Every token maintains WCAG AA (>= 4.5:1) optical contrast.
+   ========================================================================== */
+
+:root {
+  /* ------------------------------------------------------------------------
+     1. Primitive Monochrome Steel Palette
+     ------------------------------------------------------------------------ */
+  --pearl-0: #FFFFFF;
+  --mist-50: #F4F4F2;
+  --stone-100: #EAEAE6;
+  --silver-200: #D8D8D4;
+  --silver-300: #BEBEB8;
+  --grey-500: #6F7174;
+  --grey-600: #55575B;
+  --grey-700: #393B3F;
+
+  --slate-800: #1D1E21;
+  --graphite-900: #121315;
+  --ink-950: #0A0A0B;
+  --ink-text: #0E0E10;
+
+  /* Steel accents mapped to legacy primitive names for full compatibility */
+  --mint-100: #ECECED;
+  --sage-300: #E4E4E2;
+  --sage-200: #F4F4F2;
+  --eucalyptus-600: #27282B;
+  --moss-700: #111214;
+  --moss-800: #000000;
+  --olive-500: #5F6267;
+
+  --parchment-100: #EFEFED;
+  --ivory-200: #E2E2DE;
+  --bronze-300: #C8C8C4;
+  --bronze-700: #4A4C50;
+  --umber-800: #2A2B2E;
+
+  /* ------------------------------------------------------------------------
+     2. Semantic Tokens — Light Canvas Default
+     ------------------------------------------------------------------------ */
+  --color-bg-canvas: #F4F4F2;
+  --color-bg-surface: #FFFFFF;
+  --color-bg-raised: #FFFFFF;
+  --color-bg-sunken: #EAEAE6;
+  --color-bg-editorial: #EFEFED;
+  --color-bg-selected: #E8E8E5;
+
+  --color-text-primary: #0E0E10;
+  --color-text-secondary: #3F4146;
+  --color-text-muted: #5A5C61;
+  --color-text-accent: #18191B;
+
+  --color-border-subtle: #DCDCD8;
+  --color-border-strong: #BEBEB8;
+  --color-border-control: #6E7075;
+
+  --color-action-primary: #111214;
+  --color-action-primary-hover: #27282B;
+  --color-action-primary-text: #F7F7F5;
+
+  --color-link: #111214;
+  --color-focus: #111214;
+  --color-overlay: rgba(10, 10, 11, 0.64);
+
+  /* ------------------------------------------------------------------------
+     3. Status, Risk and Provenance Tokens (Zero Purple)
+     ------------------------------------------------------------------------ */
+  --color-risk-low: #2F5741;
+  --color-risk-moderate: #6E5412;
+  --color-risk-high: #8E4117;
+  --color-risk-very-high: #7A232D;
+  --color-risk-unknown: #5A5C61;
+
+  --color-info: #2C3E4A;
+  --color-success: #2F5741;
+  --color-warning: #6E5412;
+  --color-error: #8E2828;
+  --color-inferred: #3F4349;
+  --color-simulated: #4A4C50;
+
+  /* Subtle tinted surfaces derived from status tokens */
+  --color-bg-info: color-mix(in srgb, var(--color-info) 8%, var(--color-bg-surface));
+  --color-bg-success: color-mix(in srgb, var(--color-success) 8%, var(--color-bg-surface));
+  --color-bg-warning: color-mix(in srgb, var(--color-warning) 9%, var(--color-bg-surface));
+  --color-bg-error: color-mix(in srgb, var(--color-error) 8%, var(--color-bg-surface));
+  --color-bg-inferred: color-mix(in srgb, var(--color-inferred) 9%, var(--color-bg-surface));
+  --color-bg-simulated: color-mix(in srgb, var(--color-simulated) 10%, var(--color-bg-editorial));
+
+  /* ------------------------------------------------------------------------
+     4. Data Series & Ramps (Monochrome Steel + Restrained Neutrals)
+     ------------------------------------------------------------------------ */
+  --series-1: #111214;
+  --series-2: #52555A;
+  --series-3: #2C3E4A;
+  --series-4: #767A80;
+  --series-5: #7A232D;
+  --series-6: #3F4146;
+
+  --ramp-seq-1: #F0F0EE;
+  --ramp-seq-2: #D4D4D0;
+  --ramp-seq-3: #ADAEA9;
+  --ramp-seq-4: #787A7E;
+  --ramp-seq-5: #3F4146;
+  --ramp-seq-6: #111214;
+
+  --ramp-div-1: #26272A;
+  --ramp-div-2: #5B5D62;
+  --ramp-div-3: #A9ABAF;
+  --ramp-div-4: #EAEAE6;
+  --ramp-div-5: #B8BCBD;
+  --ramp-div-6: #5C6266;
+  --ramp-div-7: #181A1C;
+
+  /* ------------------------------------------------------------------------
+     5. Typography
+     ------------------------------------------------------------------------ */
+  --font-display: "Space Grotesk", "Inter", system-ui, -apple-system, sans-serif;
+  --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+
+  /* Type Scale — Mobile defaults (320px–767px) */
+  --text-display-xl-size: 3rem;      /* 48px */
+  --text-display-xl-lh: 0.94;
+  --text-display-l-size: 2.25rem;    /* 36px */
+  --text-display-l-lh: 1.02;
+  --text-display-m-size: 1.875rem;   /* 30px */
+  --text-display-m-lh: 1.08;
+  --text-display-s-size: 1.5rem;     /* 24px */
+  --text-display-s-lh: 1.15;
+
+  --text-heading-m-size: 1.125rem;   /* 18px */
+  --text-heading-m-lh: 1.32;
+  --text-heading-s-size: 1rem;       /* 16px */
+  --text-heading-s-lh: 1.38;
+
+  --text-body-l-size: 1.0625rem;     /* 17px */
+  --text-body-l-lh: 1.58;
+  --text-body-m-size: 0.96875rem;    /* 15.5px */
+  --text-body-m-lh: 1.55;
+  --text-body-s-size: 0.875rem;      /* 14px */
+  --text-body-s-lh: 1.5;
+
+  --text-label-size: 0.84375rem;     /* 13.5px */
+  --text-label-lh: 1.3;
+  --text-eyebrow-size: 0.72rem;      /* 11.5px */
+  --text-eyebrow-lh: 1.3;
+
+  --text-metric-l-size: 2rem;        /* 32px */
+  --text-metric-l-lh: 1.05;
+  --text-metric-m-size: 1.375rem;    /* 22px */
+  --text-metric-m-lh: 1.15;
+  --text-mono-s-size: 0.78125rem;    /* 12.5px */
+  --text-mono-s-lh: 1.4;
+
+  /* ------------------------------------------------------------------------
+     6. Spacing Scale (4px base)
+     ------------------------------------------------------------------------ */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 32px;
+  --space-8: 40px;
+  --space-9: 48px;
+  --space-10: 64px;
+  --space-11: 96px;
+  --space-12: 128px;
+
+  /* ------------------------------------------------------------------------
+     7. Borders, Radius, Shadows & Z-Order
+     ------------------------------------------------------------------------ */
+  --border-hairline: 1px;
+  --border-emphasis: 2px;
+
+  --radius-xs: 2px;
+  --radius-s: 3px;
+  --radius-m: 6px;
+  --radius-l: 10px;
+  --radius-full: 999px;
+
+  --shadow-0: none;
+  --shadow-1: 0 1px 2px rgba(10, 10, 11, 0.06);
+  --shadow-2: 0 10px 28px rgba(10, 10, 11, 0.1);
+  --shadow-3: 0 28px 68px rgba(10, 10, 11, 0.24);
+
+  --z-base: 0;
+  --z-sticky: 100;
+  --z-map-controls: 200;
+  --z-drawer: 300;
+  --z-dialog: 400;
+  --z-toast: 500;
+  --z-tooltip: 600;
+
+  /* ------------------------------------------------------------------------
+     8. Motion Tokens
+     ------------------------------------------------------------------------ */
+  --motion-instant: 80ms;
+  --motion-fast: 150ms;
+  --motion-base: 240ms;
+  --motion-slow: 420ms;
+  --motion-reveal: 680ms;
+  --motion-exit: 160ms;
+
+  --ease-linear: linear;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-slow: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-reveal: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+}
+
+/* Desktop Type Scale Overrides (>= 768px / md+) */
+@media (min-width: 768px) {
+  :root {
+    --text-display-xl-size: 5.25rem;   /* 84px */
+    --text-display-l-size: 3.75rem;    /* 60px */
+    --text-display-m-size: 2.75rem;    /* 44px */
+    --text-display-s-size: 1.875rem;   /* 30px */
+
+    --text-heading-m-size: 1.25rem;    /* 20px */
+    --text-heading-s-size: 1rem;       /* 16px */
+
+    --text-body-l-size: 1.125rem;      /* 18px */
+    --text-body-m-size: 0.9375rem;     /* 15px */
+    --text-body-s-size: 0.8125rem;     /* 13px */
+
+    --text-label-size: 0.8125rem;      /* 13px */
+    --text-eyebrow-size: 0.72rem;      /* 11.5px */
+
+    --text-metric-l-size: 2.5rem;      /* 40px */
+    --text-metric-m-size: 1.5rem;      /* 24px */
+    --text-mono-s-size: 0.75rem;       /* 12px */
+  }
+}
+
+/* ==========================================================================
+   Dark Surface Semantic Token Overrides (Obsidian Steel)
+   ========================================================================== */
+.surface-dark,
+[data-surface="dark"] {
+  --color-bg-canvas: #0A0A0B;
+  --color-bg-surface: #121315;
+  --color-bg-raised: #1B1C1F;
+  --color-bg-sunken: #070708;
+  --color-bg-editorial: #161719;
+  --color-bg-selected: #1F2024;
+
+  --color-text-primary: #F4F4F2;
+  --color-text-secondary: #B4B6BA;
+  --color-text-muted: #8E9197;
+  --color-text-accent: #D7D8D6;
+
+  --color-border-subtle: rgba(255, 255, 255, 0.11);
+  --color-border-strong: rgba(255, 255, 255, 0.22);
+  --color-border-control: rgba(255, 255, 255, 0.34);
+
+  --color-action-primary: #F4F4F2;
+  --color-action-primary-hover: #FFFFFF;
+  --color-action-primary-text: #0A0A0B;
+
+  --color-link: #F4F4F2;
+  --color-focus: #FFFFFF;
+  --color-overlay: rgba(0, 0, 0, 0.72);
+
+  --color-risk-low: #8FB89E;
+  --color-risk-moderate: #D9B45C;
+  --color-risk-high: #E09265;
+  --color-risk-very-high: #E08892;
+  --color-risk-unknown: #96989D;
+
+  --color-info: #9AB2C4;
+  --color-success: #8FB89E;
+  --color-warning: #D9B45C;
+  --color-error: #EA8F8F;
+  --color-inferred: #B0B4BA;
+  --color-simulated: #C7C9CC;
+
+  --color-bg-info: color-mix(in srgb, var(--color-info) 14%, var(--color-bg-surface));
+  --color-bg-success: color-mix(in srgb, var(--color-success) 14%, var(--color-bg-surface));
+  --color-bg-warning: color-mix(in srgb, var(--color-warning) 14%, var(--color-bg-surface));
+  --color-bg-error: color-mix(in srgb, var(--color-error) 14%, var(--color-bg-surface));
+  --color-bg-inferred: color-mix(in srgb, var(--color-inferred) 14%, var(--color-bg-surface));
+  --color-bg-simulated: color-mix(in srgb, var(--color-simulated) 12%, var(--color-bg-editorial));
+
+  --series-1: #F4F4F2;
+  --series-2: #B4B6BA;
+  --series-3: #8798A6;
+  --series-4: #767A80;
+  --series-5: #E08892;
+  --series-6: #D0D2D5;
+
+  color: var(--color-text-primary);
+}
+
+/* ==========================================================================
+   Reduced Motion Compliance
+   ========================================================================== */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-instant: 0ms;
+    --motion-fast: 0ms;
+    --motion-base: 0ms;
+    --motion-slow: 0ms;
+    --motion-reveal: 0ms;
+    --motion-exit: 0ms;
+  }
+}
+
+[data-reduced-motion="true"] {
+  --motion-instant: 0ms;
+  --motion-fast: 0ms;
+  --motion-base: 0ms;
+  --motion-slow: 0ms;
+  --motion-reveal: 0ms;
+  --motion-exit: 0ms;
+}

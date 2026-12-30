@@ -1,0 +1,86 @@
+# Operational Monitoring Protocol — {{ pkg.meta.pilotTitle }}
+
+> **Operational Notice:** {{ pkg.monitoring.disclaimer }}
+
+1. **Protocol Title & Version:** {{ pkg.meta.pilotTitle }} — Blueprint `{{ pkg.meta.blueprintVersion }}` (Template `{{ pkg.meta.templateVersion }}`)
+2. **Site Context:** {{ pkg.site.siteName }} ({{ pkg.site.siteCategory }} / {{ pkg.site.environmentalDomain }})
+3. **Monitoring Duration:** {{ pkg.pilot.monitoringDurationMonths }} month(s)
+4. **Laboratory Requirement:** {{ 'Required for at least one parameter' if pkg.monitoring.requiresLaboratory else 'Field / in-situ measurements only (unless revised)' }}
+5. **Document Status:** `{{ pkg.meta.status }}`
+
+### 6. Selected Parameters & Method Specifications
+{% if pkg.monitoring.requirements %}
+| Parameter | Domain | Unit | Objective | Measurement Method | Sampling Method | Frequency | Est. Events | Lab Required | Method Reference Status |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+{% for req in pkg.monitoring.requirements %}
+| {{ req.parameterName | md_cell }} | {{ req.domain | md_cell }} | {{ req.unit | md_cell }} | {{ req.objective | md_cell }} | {{ req.measurementMethod | md_cell }} | {{ req.samplingMethod | md_cell }} | {{ req.frequencyLabel | md_cell }} | {{ req.estimatedEventsOverPilot }} | {{ 'Yes' if req.requiresLab else 'No' }} | `{{ req.methodReferenceStatus }}` — {{ req.methodReference | md_cell }} |
+{% endfor %}
+{% else %}
+No monitoring parameters selected yet.
+{% if pkg.monitoring.suggestedParametersIfEmpty %}
+Suggested domain candidates for expert consideration (not auto-applied):
+{% for s in pkg.monitoring.suggestedParametersIfEmpty %}
+- {{ s }}
+{% endfor %}
+{% endif %}
+{% endif %}
+
+### 7. Monitoring Stations & Spatial Verification
+{% if pkg.monitoring.locations %}
+| Station | Inside Boundary | Distance to Boundary (m) | Status | Assessment |
+| --- | --- | --- | --- | --- |
+{% for loc in pkg.monitoring.locations %}
+| {{ loc.name | md_cell }} | {{ loc.insideBoundary | md_cell }} | {{ loc.get('distanceToBoundaryM', '—') | md_cell }} | {{ loc.get('stationStatus', '—') | md_cell }} | {{ loc.get('suitabilityNote', '—') | md_cell }} |
+{% endfor %}
+{% else %}
+No monitoring station coordinates supplied yet. Confirm coordinates during site reconnaissance.
+{% endif %}
+
+### 8. Operational Sampling Schedule
+{% if pkg.monitoring.schedule %}
+| Activity | Parameter | Location | Frequency | Est. Sessions | Responsible Team | Required Equipment | Field Records | Lab Processing | Expected Output |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+{% for row in pkg.monitoring.schedule %}
+| {{ row.activity | md_cell }} | {{ row.parameter | md_cell }} | {{ row.location | md_cell }} | {{ row.frequency | md_cell }} | {{ row.estimatedSessions }} | {{ row.responsibleTeam | md_cell }} | {{ row.requiredEquipment | md_cell }} | {{ row.fieldRecords | md_cell }} | {{ row.laboratoryProcessing | md_cell }} | {{ row.expectedResult | md_cell }} |
+{% endfor %}
+{% else %}
+Schedule pending parameter selection.
+{% endif %}
+
+### 9. Equipment Calibration & Pre-Deployment Checks
+Verify zero/span calibration using certified standards prior to each campaign; log calibration ID, drift, and operator signature.
+
+### 10. Sample Collection & Handling
+Collect representative samples at documented locations and depths; rinse dedicated containers as appropriate and avoid cross-site contamination.
+
+### 11. Sample Preservation & Transport
+For laboratory-analyzed parameters, confirm preservation reagents, temperature limits, and holding times with the accredited receiving laboratory prior to sampling.
+
+### 12. Chain of Custody
+Maintain signed custody transfer records from field collection through laboratory receipt and archival.
+
+### 13. Field Data Recording Standards
+Capture ISO-8601 timestamp, operator ID, station coordinates, instrument serial/ID, calibration log ID, raw measurement, explicit unit, and field observations.
+
+### 14. Quality Assurance / Quality Control (QA/QC) Checklist
+{% for qa in pkg.monitoring.qaQcProtocol %}
+- [ ] {{ qa }}
+{% endfor %}
+
+### 15. Missing, Suspect, and Below-Detection Data Rules
+Explicitly flag missing or suspect observations (`DATA NOT AVAILABLE`, `BELOW_DL`, `SUSPECT`). Never substitute zeros or synthetic estimates for missing readings.
+
+### 16. Data Ingestion & EcoSphere Storage
+Import QA/QC-flagged monitoring time series into EcoSphere F05/Monitoring with full provenance linking back to this pilot blueprint version.
+
+### 17. Health, Safety & Environmental Safeguards
+Confirm site-specific safety briefing, check-in schedule, weather cut-offs, PPE requirements, and habitat protection measures prior to every field visit.
+
+### 18. Reporting Cadence & Review
+Review completeness and drift checks after each sampling cycle; independent Research Lead review is required prior to marking records `VERIFIED`.
+
+### 19. Non-Conformance & Corrective Action
+Log missed sessions, instrument failures, or exceeded holding times immediately; document corrective action before subsequent collection.
+
+### 20. Protocol Limitations & Revision Control
+Proposed procedures reflect planning inputs and do not constitute officially certified laboratory or regulatory standards. Any methodological change requires incrementing the blueprint version.

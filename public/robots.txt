@@ -1,0 +1,31 @@
+User-agent: *
+Allow: /
+Allow: /about
+Allow: /how-it-works
+Allow: /impact
+Allow: /explore
+Allow: /research
+Allow: /community
+Allow: /community/guidelines
+Allow: /contact
+Allow: /privacy
+Allow: /terms
+Allow: /accessibility
+
+Disallow: /app/
+Disallow: /api/
+Disallow: /ws/
+Disallow: /sign-in
+Disallow: /sign-up
+Disallow: /verify-email
+Disallow: /forgot-password
+Disallow: /reset-password
+Disallow: /access-denied
+Disallow: /session-expired
+Disallow: /error
+Disallow: /offline
+Disallow: /maintenance
+Disallow: /design-system
+Disallow: /assets/aistudio/
+
+Sitemap: https://ais-pre-shk4tlnasc33x3gknj5cia-179085885678.asia-southeast1.run.app/sitemap.xml

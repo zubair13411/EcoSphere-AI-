@@ -1,0 +1,6 @@
+{
+  "name": "EcoSphere AI",
+  "description": "Integrated Environmental Intelligence, Monitoring and Community Action Platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
