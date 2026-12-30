@@ -28,4 +28,4 @@ Disallow: /maintenance
 Disallow: /design-system
 Disallow: /assets/aistudio/
 
-Sitemap: https://ais-pre-shk4tlnasc33x3gknj5cia-179085885678.asia-southeast1.run.app/sitemap.xml
+Sitemap: https://ecosphereaii.netlify.app/sitemap.xml

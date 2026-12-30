@@ -8,17 +8,17 @@
 - Public map layers show approximate locations to protect reporter privacy.
 
 ## Public Pages
-- [Home](https://ais-pre-shk4tlnasc33x3gknj5cia-179085885678.asia-southeast1.run.app/): Overview and interactive 3D biosphere anatomy.
-- [Explore Map](https://ais-pre-shk4tlnasc33x3gknj5cia-179085885678.asia-southeast1.run.app/explore): Public geographic map with environmental layers and spatial clustering.
-- [How It Works](https://ais-pre-shk4tlnasc33x3gknj5cia-179085885678.asia-southeast1.run.app/how-it-works): Six-stage environmental intelligence loop.
-- [Environmental Impact](https://ais-pre-shk4tlnasc33x3gknj5cia-179085885678.asia-southeast1.run.app/impact): Aggregated environmental indicators and methodology.
-- [Research Hub](https://ais-pre-shk4tlnasc33x3gknj5cia-179085885678.asia-southeast1.run.app/research): Open environmental articles, datasets, and projects.
-- [Community](https://ais-pre-shk4tlnasc33x3gknj5cia-179085885678.asia-southeast1.run.app/community): Participation guide for citizen observers and reviewers.
-- [About](https://ais-pre-shk4tlnasc33x3gknj5cia-179085885678.asia-southeast1.run.app/about): Mission and scientific transparency standards.
-- [Contact & Support](https://ais-pre-shk4tlnasc33x3gknj5cia-179085885678.asia-southeast1.run.app/contact): Questions, collaborations, and issue reporting.
+- [Home](https://ecosphereaii.netlify.app/): Overview and interactive 3D biosphere anatomy.
+- [Explore Map](https://ecosphereaii.netlify.app/explore): Public geographic map with environmental layers and spatial clustering.
+- [How It Works](https://ecosphereaii.netlify.app/how-it-works): Six-stage environmental intelligence loop.
+- [Environmental Impact](https://ecosphereaii.netlify.app/impact): Aggregated environmental indicators and methodology.
+- [Research Hub](https://ecosphereaii.netlify.app/research): Open environmental articles, datasets, and projects.
+- [Community](https://ecosphereaii.netlify.app/community): Participation guide for citizen observers and reviewers.
+- [About](https://ecosphereaii.netlify.app/about): Mission and scientific transparency standards.
+- [Contact & Support](https://ecosphereaii.netlify.app/contact): Questions, collaborations, and issue reporting.
 
 ## Policies
-- [Privacy Policy](https://ais-pre-shk4tlnasc33x3gknj5cia-179085885678.asia-southeast1.run.app/privacy)
-- [Terms of Use](https://ais-pre-shk4tlnasc33x3gknj5cia-179085885678.asia-southeast1.run.app/terms)
-- [Accessibility Statement](https://ais-pre-shk4tlnasc33x3gknj5cia-179085885678.asia-southeast1.run.app/accessibility)
-- [Community Guidelines](https://ais-pre-shk4tlnasc33x3gknj5cia-179085885678.asia-southeast1.run.app/community/guidelines)
+- [Privacy Policy](https://ecosphereaii.netlify.app/privacy)
+- [Terms of Use](https://ecosphereaii.netlify.app/terms)
+- [Accessibility Statement](https://ecosphereaii.netlify.app/accessibility)
+- [Community Guidelines](https://ecosphereaii.netlify.app/community/guidelines)

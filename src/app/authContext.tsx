@@ -219,6 +219,9 @@ function formatFirebaseErrorMessage(err: unknown): string {
   if (raw.includes('auth/too-many-requests')) {
     return 'Too many attempts. Please wait a moment before trying again.';
   }
+  if (raw.includes('auth/unauthorized-domain')) {
+    return 'This domain is not authorized for Firebase Authentication. Add your preview domain in Firebase Console -> Authentication -> Settings -> Authorized domains, or use Showcase Demo / Local Workspace mode.';
+  }
   return raw;
 }
 

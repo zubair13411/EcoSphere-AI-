@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { demoAwareFetch } from '../../services/demoTransport';
+import { demoAwareFetch, isShowcaseDemoTransportActive } from '../../services/demoTransport';
 import { useNavigate } from 'react-router-dom';
 import { MapContainer, TileLayer, Marker, Popup, useMap } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
@@ -68,7 +68,7 @@ export const RealGeographicMapWorkspace: React.FC = () => {
     try {
       const res = await apiRequest<{ ok: boolean; analysis: any }>('/spatial/hotspots/analyze', {
         method: 'POST',
-        requireAuth: true,
+        requireAuth: !isShowcaseDemoTransportActive(),
         body: {
           algorithm: 'dbscan',
           epsilonMeters: 500,
