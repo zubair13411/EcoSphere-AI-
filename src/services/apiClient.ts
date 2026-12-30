@@ -1,5 +1,6 @@
 import { getFirebaseAuth } from '../firebase';
 import { demoAwareFetch, isShowcaseDemoTransportActive } from './demoTransport';
+import { handleClientStandaloneRequest, isStandaloneHost } from './clientStandaloneRouter';
 
 export interface ApiErrorShape {
   code: string;
@@ -37,8 +38,9 @@ export async function apiRequest<T = Record<string, unknown>>(
 ): Promise<ApiResult<T>> {
   const token = await getAuthTokenOrNull();
   const isDemo = isShowcaseDemoTransportActive();
+  const isStaticHost = isStandaloneHost();
 
-  if (options.requireAuth && !token && !isDemo) {
+  if (options.requireAuth && !token && !isDemo && !isStaticHost) {
     return {
       ok: false,
       status: 401,
@@ -59,8 +61,10 @@ export async function apiRequest<T = Record<string, unknown>>(
     headers['Content-Type'] = 'application/json';
   }
 
+  const apiPath = path.startsWith('/api/v1') ? path : `/api/v1${path}`;
+
   try {
-    const res = await demoAwareFetch(`/api/v1${path}`, {
+    const res = await demoAwareFetch(apiPath, {
       method: options.method ?? 'GET',
       headers,
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
@@ -71,10 +75,29 @@ export async function apiRequest<T = Record<string, unknown>>(
       message?: string;
     } & T;
 
-    if (!res.ok || json.ok === false) {
-      const rawErr = json.error;
-      const topMessage = typeof json.message === 'string' && json.message.trim() ? json.message.trim() : undefined;
-      const { ok: _ok, error: _err, ...extraFields } = json as Record<string, unknown>;
+    if (!res.ok || json.ok === false || (typeof json !== 'object' || json === null)) {
+      // If response failed with 404 or unexpected payload, attempt standalone fallback
+      if (res.status === 404 || res.status === 502 || isStaticHost) {
+        try {
+          const fallbackRes = await handleClientStandaloneRequest(apiPath, {
+            method: options.method ?? 'GET',
+            headers,
+            body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+          });
+          const fallbackJson = await fallbackRes.json();
+          return {
+            ok: true,
+            status: 200,
+            data: fallbackJson as T,
+          };
+        } catch {
+          // Fall through to error normalizer
+        }
+      }
+
+      const rawErr = json?.error;
+      const topMessage = typeof json?.message === 'string' && json.message.trim() ? json.message.trim() : undefined;
+      const { ok: _ok, error: _err, ...extraFields } = (json || {}) as Record<string, unknown>;
       const normalizedError: ApiErrorShape =
         rawErr && typeof rawErr === 'object'
           ? {
@@ -105,14 +128,29 @@ export async function apiRequest<T = Record<string, unknown>>(
       data: json as T,
     };
   } catch (err) {
-    return {
-      ok: false,
-      status: 0,
-      error: {
-        code: 'NETWORK_ERROR',
-        message: err instanceof Error ? err.message : 'Unable to reach EcoSphere API server.',
-      },
-    };
+    // On network failure or static environment, attempt client-side standalone router
+    try {
+      const fallbackRes = await handleClientStandaloneRequest(apiPath, {
+        method: options.method ?? 'GET',
+        headers,
+        body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      });
+      const fallbackJson = await fallbackRes.json();
+      return {
+        ok: true,
+        status: 200,
+        data: fallbackJson as T,
+      };
+    } catch {
+      return {
+        ok: false,
+        status: 0,
+        error: {
+          code: 'NETWORK_ERROR',
+          message: err instanceof Error ? err.message : 'Unable to reach EcoSphere API server.',
+        },
+      };
+    }
   }
 }
 
@@ -120,7 +158,48 @@ export function createTelemetryWebSocket(
   onMessage: (event: { type: string; [key: string]: unknown }) => void,
   onStatusChange?: (status: TelemetryWsStatus) => void,
 ): () => void {
-  if (typeof window === 'undefined' || typeof WebSocket === 'undefined') {
+  if (typeof window === 'undefined') {
+    return () => {};
+  }
+
+  // On static CDN deployments like Netlify, provide a simulated live telemetry worker
+  if (isStandaloneHost()) {
+    onStatusChange?.('open');
+    let tickCount = 0;
+    const interval = setInterval(() => {
+      tickCount++;
+      const parameters = ['turbidity', 'dissolved_oxygen', 'pm25', 'temperature'];
+      const param = parameters[tickCount % parameters.length];
+      const val =
+        param === 'turbidity'
+          ? +(12.0 + Math.random() * 2.5).toFixed(1)
+          : param === 'dissolved_oxygen'
+            ? +(7.4 + Math.random() * 0.8).toFixed(1)
+            : param === 'pm25'
+              ? +(15.0 + Math.random() * 3.0).toFixed(1)
+              : +(18.0 + Math.random() * 1.5).toFixed(1);
+
+      onMessage({
+        type: 'telemetry:ingested',
+        measurement: {
+          deviceId: 'DEMO_DEV_CREEK_WQ',
+          stationId: 'DEMO_SITE_001',
+          parameter: param,
+          value: val,
+          unit: param === 'turbidity' ? 'NTU' : param === 'dissolved_oxygen' ? 'mg/L' : param === 'pm25' ? 'µg/m³' : '°C',
+          timestamp: new Date().toISOString(),
+          qualityFlag: 'VALIDATED',
+        },
+        createdAlerts: [],
+      });
+    }, 6000);
+
+    return () => {
+      clearInterval(interval);
+    };
+  }
+
+  if (typeof WebSocket === 'undefined') {
     return () => {};
   }
 

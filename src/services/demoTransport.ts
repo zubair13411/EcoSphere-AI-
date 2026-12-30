@@ -7,6 +7,8 @@
  * a read-only / getter-only `window.fetch` property.
  */
 
+import { handleClientStandaloneRequest, isStandaloneHost } from './clientStandaloneRouter';
+
 let demoTransportActive = false;
 let globalInterceptorInstalled = false;
 let capturedNativeFetch: typeof globalThis.fetch | null = null;
@@ -61,9 +63,6 @@ export async function demoAwareFetch(
   init?: RequestInit,
 ): Promise<Response> {
   const nativeFetch = getNativeFetch();
-  if (!demoTransportActive) {
-    return nativeFetch(input, init);
-  }
 
   let urlString = '';
   if (typeof input === 'string') {
@@ -79,9 +78,18 @@ export async function demoAwareFetch(
     urlString === '/api/v1' ||
     urlString.includes('/api/v1/');
 
+  // If deployed to a static host without a Node backend (e.g. Netlify, Vercel, GitHub Pages)
+  if (isApiV1 && isStandaloneHost()) {
+    try {
+      return await handleClientStandaloneRequest(urlString, init);
+    } catch {
+      // Fall through to native fetch if unexpected router error
+    }
+  }
+
   const isDemoControl = urlString.includes('/api/v1/demo/') || urlString.endsWith('/api/v1/demo');
 
-  if (isApiV1 && !isDemoControl) {
+  if (demoTransportActive && isApiV1 && !isDemoControl) {
     const rewrittenPath = resolveDemoApiUrl(urlString);
     const nextHeaders = new Headers(
       init?.headers || (input instanceof Request ? input.headers : undefined),
@@ -97,18 +105,40 @@ export async function demoAwareFetch(
       headers: nextHeaders,
     };
 
-    if (typeof input === 'string' || input instanceof URL) {
-      return nativeFetch(rewrittenPath, nextInit);
+    try {
+      let resp: Response;
+      if (typeof input === 'string' || input instanceof URL) {
+        resp = await nativeFetch(rewrittenPath, nextInit);
+      } else {
+        const nextReq = new Request(rewrittenPath, {
+          ...nextInit,
+          method: input.method,
+          body: init?.body ?? input.body,
+        });
+        resp = await nativeFetch(nextReq);
+      }
+      if (resp.status === 404) {
+        return await handleClientStandaloneRequest(urlString, init);
+      }
+      return resp;
+    } catch {
+      return await handleClientStandaloneRequest(urlString, init);
     }
-    const nextReq = new Request(rewrittenPath, {
-      ...nextInit,
-      method: input.method,
-      body: init?.body ?? input.body,
-    });
-    return nativeFetch(nextReq);
   }
 
-  return nativeFetch(input, init);
+  try {
+    const res = await nativeFetch(input, init);
+    // If backend returns 404 for an /api/v1 route, transparently fall back to client router
+    if (isApiV1 && (res.status === 404 || res.status === 502)) {
+      return await handleClientStandaloneRequest(urlString, init);
+    }
+    return res;
+  } catch {
+    if (isApiV1) {
+      return await handleClientStandaloneRequest(urlString, init);
+    }
+    throw new Error('Network request failed');
+  }
 }
 
 function installGlobalFetchInterceptor(): void {

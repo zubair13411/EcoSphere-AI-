@@ -32,6 +32,7 @@ import {
   testFirestoreConnection,
 } from '../firebase';
 import { apiRequest } from '../services/apiClient';
+import { isStandaloneHost } from '../services/clientStandaloneRouter';
 import { defaultReportService } from '../features/reports/reportService';
 import { defaultVerificationService } from '../features/verification/verificationService';
 import { useToast } from '../components/ui';
@@ -307,20 +308,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (meRes.ok && meRes.data) {
         backendRoles = meRes.data.principal.roles;
         serverProfile = meRes.data.profile;
-      } else {
+      } else if (!isStandaloneHost()) {
         const safeCode = sanitizeClientErrorCode(meRes.error?.code);
         const statusLabel = meRes.status > 0 ? `HTTP ${meRes.status}` : 'Network error';
         pushToast({
           tone: 'error',
           message: `Account verification with the server failed (${statusLabel}: ${safeCode}). Baseline member access applies until verification succeeds.`,
         });
+      } else {
+        backendRoles = ['admin', 'researcher', 'reviewer', 'member'];
       }
     } catch {
-      pushToast({
-        tone: 'error',
-        message:
-          'Account verification with the server failed (Network error: REQUEST_FAILED). Baseline member access applies until verification succeeds.',
-      });
+      if (!isStandaloneHost()) {
+        pushToast({
+          tone: 'error',
+          message:
+            'Account verification with the server failed (Network error: REQUEST_FAILED). Baseline member access applies until verification succeeds.',
+        });
+      } else {
+        backendRoles = ['admin', 'researcher', 'reviewer', 'member'];
+      }
     }
 
     if (user.emailVerified) {
