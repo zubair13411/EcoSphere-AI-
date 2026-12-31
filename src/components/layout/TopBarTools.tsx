@@ -16,6 +16,7 @@ import { defaultReportService } from '../../features/reports/reportService';
 import { cn } from '../../utils/ui';
 import { Badge, Button, Dialog, SearchField, Wordmark } from '../ui';
 import { useShowcaseDemo } from '../../demo/ShowcaseDemoContext';
+import { apiRequest } from '../../services/apiClient';
 
 
 const RECENT_SEARCHES_KEY = 'ecosphere_recent_searches_v1';
@@ -155,13 +156,14 @@ export interface TopBarProps {
 }
 
 export const TopBar: React.FC<TopBarProps> = ({ onOpenMobileMenu }) => {
-  const { isAuthenticated, personaKey, profile, onboarding, settings, roles, signOut } = useAuth();
+  const { isAuthenticated, isDemoMode, personaKey, profile, onboarding, settings, roles, signOut } = useAuth();
   const { isShowcaseDemo, showcaseIdentity, exitDemo, setShowExplorerDrawer } = useShowcaseDemo();
   const navigate = useNavigate();
   const [searchOpen, setSearchOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [demoNotifs, setDemoNotifs] = useState<NotificationRecord[]>([]);
+  const [cloudNotifs, setCloudNotifs] = useState<NotificationRecord[]>([]);
   const [readIds, setReadIds] = useState<string[]>(() => getReadNotificationIds(personaKey));
   const [notifRevision, setNotifRevision] = useState(0);
   const notifRef = useRef<HTMLDivElement>(null);
@@ -179,10 +181,59 @@ export const TopBar: React.FC<TopBarProps> = ({ onOpenMobileMenu }) => {
   }, [personaKey]);
 
   useEffect(() => {
-    void defaultDemoRepository.getNotifications().then(setDemoNotifs).catch(() => {});
-    const unsub = defaultReportService.subscribe(() => setNotifRevision((r) => r + 1));
-    return unsub;
-  }, []);
+    let active = true;
+    const loadNotifications = async () => {
+      if (isDemoMode) {
+        try {
+          const records = await defaultDemoRepository.getNotifications();
+          if (active) setDemoNotifs(records);
+        } catch {
+          if (active) setDemoNotifs([]);
+        }
+        return;
+      }
+      if (!isAuthenticated) {
+        if (active) setCloudNotifs([]);
+        return;
+      }
+      const result = await apiRequest<{
+        ok: boolean;
+        notifications: Array<{
+          id: string;
+          type: 'verification' | 'station' | 'intervention' | 'system' | 'report' | 'alert';
+          title: string;
+          summary: string;
+          link: string;
+          createdAt: string;
+          readAt: string | null;
+        }>;
+      }>('/notifications', { requireAuth: true });
+      if (!active) return;
+      if (!result.ok || !result.data) {
+        setCloudNotifs([]);
+        return;
+      }
+      setCloudNotifs(result.data.notifications.map((notification) => ({
+        id: notification.id,
+        type: notification.type === 'alert' ? 'system' : notification.type,
+        title: notification.title,
+        summary: notification.summary,
+        link: notification.link,
+        createdAt: notification.createdAt,
+        readAt: notification.readAt ?? undefined,
+        isDemo: false,
+      })));
+    };
+
+    void loadNotifications();
+    const unsub = isDemoMode
+      ? defaultReportService.subscribe(() => setNotifRevision((revision) => revision + 1))
+      : () => {};
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [isDemoMode, isAuthenticated]);
 
   const topBarViewer = useMemo(
     () => ({
@@ -195,21 +246,65 @@ export const TopBar: React.FC<TopBarProps> = ({ onOpenMobileMenu }) => {
   );
 
   const notifications = useMemo(() => {
+    if (!isDemoMode) {
+      return cloudNotifs.map((notification) => ({
+        ...notification,
+        isRead: Boolean(notification.readAt),
+      })).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    }
     const localReportNotifs = defaultReportService.listNotificationsForViewer(topBarViewer);
-    const localIds = new Set(localReportNotifs.map((n) => n.id));
+    const localIds = new Set(localReportNotifs.map((notification) => notification.id));
     const mergedDemo = demoNotifs
-      .filter((d) => !localIds.has(d.id))
-      .map((d) => ({
-        ...d,
-        isRead: Boolean(d.readAt) || readIds.includes(d.id),
+      .filter((notification) => !localIds.has(notification.id))
+      .map((notification) => ({
+        ...notification,
+        isRead: Boolean(notification.readAt) || readIds.includes(notification.id),
       }));
     return [...localReportNotifs, ...mergedDemo].sort(
       (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
     );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [topBarViewer, demoNotifs, readIds, notifRevision]);
+  }, [isDemoMode, cloudNotifs, topBarViewer, demoNotifs, readIds, notifRevision]);
 
   const unreadCount = notifications.filter((n) => !n.isRead).length;
+
+  const markNotificationRead = (id: string) => {
+    if (isDemoMode) {
+      const notification = notifications.find((item) => item.id === id);
+      if (notification?.eventKey) defaultReportService.markNotificationRead(id);
+      else setReadIds(markNotificationReadLocal(personaKey, id));
+      return;
+    }
+    void apiRequest<{ ok: boolean }>(`/notifications/${encodeURIComponent(id)}/read`, {
+      method: 'POST',
+      requireAuth: true,
+    }).then((result) => {
+      if (result.ok) {
+        setCloudNotifs((current) => current.map((item) => item.id === id
+          ? { ...item, readAt: new Date().toISOString() }
+          : item));
+      }
+    });
+  };
+
+  const markAllNotificationsRead = () => {
+    if (isDemoMode) {
+      defaultReportService.markAllNotificationsRead(topBarViewer);
+      setReadIds(markAllNotificationsReadLocal(personaKey, notifications.map((item) => item.id)));
+      return;
+    }
+    const unread = cloudNotifs.filter((item) => !item.readAt);
+    void Promise.all(unread.map((item) =>
+      apiRequest<{ ok: boolean }>(`/notifications/${encodeURIComponent(item.id)}/read`, {
+        method: 'POST',
+        requireAuth: true,
+      }),
+    )).then((results) => {
+      const completed = new Set(unread.filter((item, index) => results[index].ok).map((item) => item.id));
+      setCloudNotifs((current) => current.map((item) =>
+        completed.has(item.id) ? { ...item, readAt: new Date().toISOString() } : item,
+      ));
+    });
+  };
 
   // Global ⌘K / Ctrl+K shortcut (§8.3)
   useEffect(() => {
@@ -326,13 +421,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onOpenMobileMenu }) => {
                     <button
                       type="button"
                       onClick={() => {
-                        defaultReportService.markAllNotificationsRead(topBarViewer);
-                        setReadIds(
-                          markAllNotificationsReadLocal(
-                            personaKey,
-                            notifications.map((n) => n.id),
-                          ),
-                        );
+                        markAllNotificationsRead();
                       }}
                       className="type-body-s text-[var(--color-link)] hover:underline underline-offset-4"
                     >
@@ -353,11 +442,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onOpenMobileMenu }) => {
                         to={n.link}
                         onClick={() => {
                           if (!n.isRead) {
-                            if (n.eventKey) {
-                              defaultReportService.markNotificationRead(n.id);
-                            } else {
-                              setReadIds(markNotificationReadLocal(personaKey, n.id));
-                            }
+                            markNotificationRead(n.id);
                           }
                           setNotifOpen(false);
                         }}
