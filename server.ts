@@ -55,7 +55,7 @@ async function bootstrap() {
   const sqliteSnapshotInterval = sqliteSnapshots
     ? setInterval(() => {
         const snapshotStatus = sqliteSnapshots.getStatus();
-        if (snapshotStatus.pendingChangeCount > 0) {
+        if (snapshotStatus.pendingChangeCount > 0 || snapshotStatus.schemaDriftPending || snapshotStatus.artifactChangesPending) {
           void sqliteSnapshots.flush().catch((error: unknown) => {
             console.error(JSON.stringify({
               event: 'sqlite_background_snapshot_failed',
@@ -240,6 +240,8 @@ async function bootstrap() {
           snapshotConnectivity &&
           snapshotStatus?.available &&
           snapshotStatus.pendingChangeCount === 0 &&
+          !snapshotStatus.schemaDriftPending &&
+          !snapshotStatus.artifactChangesPending &&
           !snapshotStatus.lastError
         )
       : !requireSnapshot;
