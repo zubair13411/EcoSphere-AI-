@@ -8,6 +8,7 @@
 
 import crypto from 'node:crypto';
 import { redactSecretsFromJson } from '../iot/iotEngine';
+import type { EvidenceBlobMetaRecord } from '../db';
 import type {
   EnvironmentalAlertRecord,
   EnvironmentalDeviceRecord,
@@ -18,7 +19,7 @@ import type { ProductionPgDatabase, PgQueryable } from './pgDatabase';
 
 export interface StorageManifestRecord {
   id: string;
-  backend: 'local' | 'gcs';
+  backend: 'local' | 'gcs' | 'neon';
   bucketName: string | null;
   objectKey: string;
   privacyClass: 'private' | 'public_derivative';
@@ -327,10 +328,75 @@ export class PostgresCoreRepository {
     );
   }
 
-  async getStorageObject(backend: 'local' | 'gcs', objectKey: string): Promise<StorageManifestRecord | null> {
+  async saveEvidenceMetadata(meta: EvidenceBlobMetaRecord): Promise<void> {
+    await this.pg.query(
+      `INSERT INTO evidence_metadata (
+         id, report_id, owner_uid, original_file_name, safe_storage_name,
+         mime_type, size_bytes, sha256, exif_stripped, original_path, public_path, created_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+       ON CONFLICT (id) DO UPDATE SET
+         original_file_name = EXCLUDED.original_file_name,
+         safe_storage_name = EXCLUDED.safe_storage_name,
+         mime_type = EXCLUDED.mime_type,
+         size_bytes = EXCLUDED.size_bytes,
+         sha256 = EXCLUDED.sha256,
+         exif_stripped = EXCLUDED.exif_stripped,
+         original_path = EXCLUDED.original_path,
+         public_path = EXCLUDED.public_path`,
+      [
+        meta.id,
+        meta.reportId,
+        meta.ownerUid,
+        meta.originalFileName,
+        meta.safeStorageName,
+        meta.mimeType,
+        meta.sizeBytes,
+        meta.sha256,
+        meta.exifStripped ? 1 : 0,
+        meta.originalPath,
+        meta.publicPath,
+        meta.createdAt,
+      ],
+    );
+  }
+
+  async getEvidenceMetadata(id: string): Promise<EvidenceBlobMetaRecord | null> {
     const res = await this.pg.query<{
       id: string;
-      backend: 'local' | 'gcs';
+      report_id: string;
+      owner_uid: string;
+      original_file_name: string;
+      safe_storage_name: string;
+      mime_type: string;
+      size_bytes: string | number;
+      sha256: string;
+      exif_stripped: string | number | boolean;
+      original_path: string;
+      public_path: string | null;
+      created_at: string;
+    }>('SELECT * FROM evidence_metadata WHERE id = $1', [id]);
+    const row = res.rows[0];
+    if (!row) return null;
+    return {
+      id: row.id,
+      reportId: row.report_id,
+      ownerUid: row.owner_uid,
+      originalFileName: row.original_file_name,
+      safeStorageName: row.safe_storage_name,
+      mimeType: row.mime_type,
+      sizeBytes: Number(row.size_bytes),
+      sha256: row.sha256,
+      exifStripped: Boolean(row.exif_stripped),
+      originalPath: row.original_path,
+      publicPath: row.public_path,
+      createdAt: row.created_at,
+    };
+  }
+
+  async getStorageObject(backend: 'local' | 'gcs' | 'neon', objectKey: string): Promise<StorageManifestRecord | null> {
+    const res = await this.pg.query<{
+      id: string;
+      backend: 'local' | 'gcs' | 'neon';
       bucket_name: string | null;
       object_key: string;
       privacy_class: 'private' | 'public_derivative';
