@@ -595,16 +595,19 @@ test('Disk-backed SQLite WAL health, hot backup script, and disaster restore rou
 });
 
 test('External environmental providers return honest status, preserve nulls, and fail gracefully without mock data', async () => {
-  // Deterministic failure behavior when upstream aborts -> UNAVAILABLE with empty readings (never mock data)
-  const abortedOpenMeteo = await fetchOpenMeteoAirQuality({ timeoutMs: 1 });
+  // Deterministic failure behavior: simulate an upstream abort without making CI depend on public APIs.
+  const abortFetch: typeof fetch = async () => {
+    throw new Error('Simulated upstream connection abort.');
+  };
+  const abortedOpenMeteo = await fetchOpenMeteoAirQuality({ fetchImpl: abortFetch, maxRetries: 0 });
   assert.equal(abortedOpenMeteo.status, 'UNAVAILABLE');
   assert.deepEqual(abortedOpenMeteo.readings, []);
 
-  const abortedUsgs = await fetchUsgsWaterServices({ timeoutMs: 1 });
+  const abortedUsgs = await fetchUsgsWaterServices({ fetchImpl: abortFetch, maxRetries: 0 });
   assert.equal(abortedUsgs.status, 'UNAVAILABLE');
   assert.deepEqual(abortedUsgs.readings, []);
 
-  // Unconfigured secret-based providers report CONFIGURATION_REQUIRED honestly
+  // Unconfigured secret-based providers report CONFIGURATION_REQUIRED honestly.
   if (!process.env.OPENAQ_API_KEY) {
     const openAq = await fetchOpenAqProvider();
     assert.equal(openAq.status, 'CONFIGURATION_REQUIRED');
@@ -616,23 +619,50 @@ test('External environmental providers return honest status, preserve nulls, and
     assert.deepEqual(cop.readings, []);
   }
 
-  // Live Open-Meteo & USGS probes (expect LIVE_CONNECTED with 15s timeout & period=PT2H)
-  const [liveMeteo, liveUsgs] = await Promise.all([
-    fetchOpenMeteoAirQuality(),
-    fetchUsgsWaterServices(),
-  ]);
+  // Deterministic success fixtures verify the real provider parsers without depending on live network availability.
+  const meteoFetch: typeof fetch = async () =>
+    new Response(JSON.stringify({
+      latitude: 23.81,
+      longitude: 90.41,
+      current: {
+        time: '2026-12-31T12:00',
+        pm10: 25,
+        pm2_5: 12,
+        nitrogen_dioxide: 8,
+        ozone: 30,
+        us_aqi: 45,
+        european_aqi: 20,
+      },
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  const liveMeteo = await fetchOpenMeteoAirQuality({ fetchImpl: meteoFetch, maxRetries: 0 });
   assert.equal(liveMeteo.status, 'LIVE_CONNECTED');
   assert.ok(liveMeteo.readings.length >= 4);
   assert.ok(liveMeteo.readings.every((r) => r.dataOrigin === 'OFFICIAL_EXTERNAL_DATA' || r.value === null));
 
-  // USGS must either return live official readings or honest UNAVAILABLE with empty array
-  assert.ok(liveUsgs.status === 'LIVE_CONNECTED' || liveUsgs.status === 'UNAVAILABLE');
-  if (liveUsgs.status === 'LIVE_CONNECTED') {
-    assert.ok(liveUsgs.readings.length > 0);
-    assert.ok(liveUsgs.readings.every((r) => r.attribution.includes('USGS')));
-  } else {
-    assert.deepEqual(liveUsgs.readings, []);
-  }
+  const usgsFetch: typeof fetch = async () =>
+    new Response(JSON.stringify({
+      value: {
+        timeSeries: [{
+          sourceInfo: {
+            siteName: 'Verified USGS Test Station',
+            siteCode: [{ value: '01646500' }],
+            geoLocation: { geogLocation: { latitude: 38.99, longitude: -77.12 } },
+          },
+          variable: {
+            variableCode: [{ value: '00010' }],
+            variableName: 'Temperature',
+            unit: { unitCode: 'deg C' },
+          },
+          values: [{
+            value: [{ value: '12.5', dateTime: '2026-12-31T12:00:00.000Z' }],
+          }],
+        }],
+      },
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  const liveUsgs = await fetchUsgsWaterServices({ fetchImpl: usgsFetch, maxRetries: 0 });
+  assert.equal(liveUsgs.status, 'LIVE_CONNECTED');
+  assert.ok(liveUsgs.readings.length > 0);
+  assert.ok(liveUsgs.readings.every((r) => r.attribution.includes('USGS')));
 });
 
 test('Satellite analysis endpoint requires auth and returns CONFIGURATION_REQUIRED when unconfigured', async () => {
