@@ -11,6 +11,7 @@ import {
   computeSha256,
   GcsObjectStorageAdapter,
   LocalObjectStorageAdapter,
+  NeonObjectStorageAdapter,
   resolveObjectStorageAdapter,
   sanitizeObjectKey,
   validateMagicBytes,
@@ -199,4 +200,148 @@ test('runLocalFilesMigration runs idempotent upload and dry-run against .ecosphe
   } finally {
     fs.rmSync(tmpData, { recursive: true, force: true });
   }
+});
+
+
+test('NeonObjectStorageAdapter signs path-style S3 requests and round-trips private objects', async () => {
+  const store = new Map<string, { bytes: Buffer; headers: Record<string, string> }>();
+  const seen: Array<{ url: string; method: string; headers: Record<string, string> }> = [];
+  const endpoint = 'https://branch.storage.example.neon.tech';
+  const adapter = new NeonObjectStorageAdapter({
+    bucketName: 'ecosphere-artifacts',
+    endpoint,
+    region: 'ap-southeast-1',
+    accessKeyId: 'nak_test_access_id',
+    secretAccessKey: 'test-only-secret-never-use-in-production',
+    fetchImpl: async (url, init) => {
+      const headers = Object.fromEntries(
+        Object.entries((init?.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), String(v)]),
+      );
+      const method = String(init?.method ?? 'GET');
+      seen.push({ url, method, headers });
+      assert.match(headers.authorization, /^AWS4-HMAC-SHA256 Credential=nak_test_access_id\//);
+      assert.match(headers.authorization, /SignedHeaders=/);
+      assert.match(headers.authorization, /Signature=[a-f0-9]{64}$/);
+      assert.match(headers['x-amz-date'], /^\d{8}T\d{6}Z$/);
+      const key = new URL(url).pathname;
+      if (method === 'PUT') {
+        store.set(key, {
+          bytes: Buffer.from(init?.body as Uint8Array),
+          headers,
+        });
+        return new Response(null, { status: 200 });
+      }
+      const entry = store.get(key);
+      if (method === 'GET') {
+        return entry
+          ? new Response(entry.bytes, { status: 200 })
+          : new Response('Not Found', { status: 404 });
+      }
+      if (method === 'HEAD') {
+        return entry
+          ? new Response(null, {
+              status: 200,
+              headers: {
+                'content-type': entry.headers['content-type'],
+                'content-length': String(entry.bytes.length),
+                'x-amz-meta-ecosphere-sha256': entry.headers['x-amz-meta-ecospheresha256'],
+                'x-amz-meta-ecosphere-privacy-class': entry.headers['x-amz-meta-ecosphereprivacyclass'],
+                'x-amz-meta-ecosphere-uploaded-at': entry.headers['x-amz-meta-ecosphereuploadedat'],
+              },
+            })
+          : new Response(null, { status: 404 });
+      }
+      if (method === 'DELETE') {
+        const existed = store.delete(key);
+        return new Response(null, { status: existed ? 204 : 404 });
+      }
+      return new Response('Unsupported method', { status: 405 });
+    },
+  });
+
+  const payload = Buffer.from('%PDF-1.7\nNeon object storage test');
+  const saved = await adapter.putObject({
+    key: 'evidence/u1/private-report.pdf',
+    body: payload,
+    contentType: 'application/pdf',
+    privacyClass: 'private',
+    metadata: { reportId: 'rep-1', ownerUid: 'user-1' },
+  });
+
+  assert.equal(saved.backend, 'neon');
+  assert.equal(saved.bucketName, 'ecosphere-artifacts');
+  assert.equal(saved.sha256, computeSha256(payload));
+  assert.equal(saved.sizeBytes, payload.length);
+  assert.ok(store.has('/ecosphere-artifacts/evidence/u1/private-report.pdf'));
+  assert.equal(seen[0].url, endpoint + '/ecosphere-artifacts/evidence/u1/private-report.pdf');
+  assert.equal(seen[0].headers['x-amz-content-sha256'], computeSha256(payload));
+  assert.equal(seen[0].headers['x-amz-meta-reportid'], 'rep-1');
+  assert.equal(seen[0].headers['x-amz-meta-owneruid'], 'user-1');
+
+  const fetched = await adapter.getObject('evidence/u1/private-report.pdf');
+  assert.deepEqual(fetched, payload);
+
+  const head = await adapter.headObject('evidence/u1/private-report.pdf');
+  assert.equal(head?.backend, 'neon');
+  assert.equal(head?.sha256, saved.sha256);
+  assert.equal(head?.sizeBytes, payload.length);
+  assert.equal(head?.privacyClass, 'private');
+
+  const signed = new URL(await adapter.getSignedReadUrl('evidence/u1/private-report.pdf', 120));
+  assert.equal(signed.origin, endpoint);
+  assert.match(signed.pathname, /\/ecosphere-artifacts\/evidence\/u1\/private-report\.pdf$/);
+  assert.equal(signed.searchParams.get('X-Amz-Algorithm'), 'AWS4-HMAC-SHA256');
+  assert.equal(signed.searchParams.get('X-Amz-Expires'), '120');
+  assert.match(signed.searchParams.get('X-Amz-Signature') ?? '', /^[a-f0-9]{64}$/);
+  assert.equal(signed.searchParams.has('X-Amz-Credential'), true);
+
+  assert.equal(await adapter.deleteObject('evidence/u1/private-report.pdf'), true);
+  assert.equal(await adapter.deleteObject('evidence/u1/private-report.pdf'), false);
+  assert.equal(await adapter.headObject('evidence/u1/private-report.pdf'), null);
+  await assert.rejects(() => adapter.getObject('../secret.pdf'), /OBJECT_KEY_INVALID/);
+});
+
+test('NeonObjectStorageAdapter rejects missing credentials and never falls back to local storage', () => {
+  assert.throws(
+    () =>
+      new NeonObjectStorageAdapter({
+        bucketName: 'ecosphere-artifacts',
+        endpoint: 'https://branch.storage.example.neon.tech',
+        region: 'ap-southeast-1',
+        accessKeyId: '',
+        secretAccessKey: '',
+      }),
+    /NEON_STORAGE_CONFIGURATION_ERROR/,
+  );
+  assert.throws(
+    () => resolveObjectStorageAdapter({ backend: 'neon', bucketName: 'ecosphere-artifacts' }),
+    /NEON_STORAGE_CONFIGURATION_ERROR/,
+  );
+});
+
+test('NeonObjectStorageAdapter reports remote authorization failures without leaking credentials', async () => {
+  const secret = 'test-only-do-not-leak';
+  const adapter = new NeonObjectStorageAdapter({
+    bucketName: 'ecosphere-artifacts',
+    endpoint: 'https://branch.storage.example.neon.tech',
+    region: 'ap-southeast-1',
+    accessKeyId: 'nak_test_access_id',
+    secretAccessKey: secret,
+    fetchImpl: async () => new Response('remote body may contain provider details', { status: 403 }),
+  });
+  await assert.rejects(
+    () =>
+      adapter.putObject({
+        key: 'evidence/u1/a.pdf',
+        body: Buffer.from('%PDF-1.7'),
+        contentType: 'application/pdf',
+      }),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /HTTP 403/);
+      assert.equal(error.message.includes(secret), false);
+      assert.equal(error.message.includes('remote body'), false);
+      return true;
+    },
+  );
 });
