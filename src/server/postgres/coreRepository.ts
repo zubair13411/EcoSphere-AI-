@@ -390,7 +390,7 @@ export class PostgresCoreRepository {
       mimeType: row.mime_type,
       sizeBytes: Number(row.size_bytes),
       sha256: row.sha256,
-      exifStripped: Boolean(row.exif_stripped),
+      exifStripped: Number(row.exif_stripped) !== 0,
       originalPath: row.original_path,
       publicPath: row.public_path,
       createdAt: row.created_at,
