@@ -33,6 +33,10 @@ test('PostgreSQL migrations apply all 142 core + 4 infra tables idempotently', a
     const second = await pg.runMigrations();
     assert.ok(second.every((m) => !m.appliedNow), 'Second run should be idempotent');
 
+    const verified = await pg.verifyMigrations();
+    assert.equal(verified.length, first.length, 'Read-only migration verification should cover every checked-in SQL file');
+    assert.ok(verified.every((m) => !m.appliedNow), 'Verification must never mutate migration state');
+
     const tables = await pg.listTables();
     const infraTables = [
       'ecosphere_schema_migrations',
