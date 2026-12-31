@@ -3,9 +3,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import express from 'express';
+import { createServer } from 'node:http';
 import { BackendDatabase } from './db';
-import { LocalObjectStorageAdapter } from './storage/objectStorage';
+import { LocalObjectStorageAdapter, type ObjectStorageAdapter } from './storage/objectStorage';
 import {
+  createSqliteSnapshotWriteBarrier,
   restoreSqliteSnapshotBeforeOpen,
   SqliteSnapshotPersistence,
 } from './sqliteSnapshotPersistence';
@@ -134,6 +137,100 @@ test('SQLite snapshot restore fails closed on corrupted remote bytes', async () 
     );
     assert.equal(fs.existsSync(dbPath), false);
   } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+
+test('mutating API responses wait for durable snapshot upload', async () => {
+  const root = createTempRoot();
+  const dataDir = path.join(root, 'data');
+  const dbPath = path.join(dataDir, 'ecosphere-backend.sqlite');
+  const storage = new LocalObjectStorageAdapter(path.join(root, 'objects'));
+  const db = new BackendDatabase({ dbPath, storageDir: dataDir });
+  const persistence = new SqliteSnapshotPersistence(db, storage, {
+    objectKey: 'system/sqlite/http-barrier.sqlite',
+    maxSnapshotBytes: 10 * 1024 * 1024,
+  });
+  await persistence.initialize();
+
+  const app = express();
+  app.use(express.json());
+  app.use('/api', createSqliteSnapshotWriteBarrier(persistence));
+  app.post('/api/write', (_req, res) => {
+    db.db.prepare('INSERT INTO snapshot_probe_http (value) VALUES (?)').run('acknowledged');
+    res.status(201).json({ ok: true });
+  });
+  db.db.exec('CREATE TABLE snapshot_probe_http (id INTEGER PRIMARY KEY, value TEXT NOT NULL)');
+
+  const server = createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Test HTTP server did not bind a TCP port.');
+  try {
+    const response = await fetch(`http://127.0.0.1:${address.port}/api/write`, { method: 'POST' });
+    assert.equal(response.status, 201);
+    assert.equal((await response.json() as { ok: boolean }).ok, true);
+
+    const remote = await storage.getObject('system/sqlite/http-barrier.sqlite');
+    const restoredPath = path.join(root, 'acknowledged.sqlite');
+    fs.writeFileSync(restoredPath, remote);
+    const verification = new DatabaseSync(restoredPath, { readOnly: true });
+    try {
+      const row = verification.prepare('SELECT COUNT(*) AS n FROM snapshot_probe_http').get() as { n: number };
+      assert.equal(Number(row.n), 1, 'Acknowledged write must already exist in durable snapshot');
+    } finally {
+      verification.close();
+    }
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    db.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('mutating API responses return 503 when durable snapshot upload fails', async () => {
+  const root = createTempRoot();
+  const dataDir = path.join(root, 'data');
+  const dbPath = path.join(dataDir, 'ecosphere-backend.sqlite');
+  const baseStorage = new LocalObjectStorageAdapter(path.join(root, 'objects'));
+  const failingStorage: ObjectStorageAdapter = {
+    backend: 'neon',
+    bucketName: 'ecosphere-artifacts',
+    putObject: async () => { throw new Error('simulated storage outage'); },
+    getObject: (key) => baseStorage.getObject(key),
+    headObject: (key) => baseStorage.headObject(key),
+    deleteObject: (key) => baseStorage.deleteObject(key),
+    getSignedReadUrl: (key, ttl) => baseStorage.getSignedReadUrl(key, ttl),
+  };
+  const db = new BackendDatabase({ dbPath, storageDir: dataDir });
+  db.db.exec('CREATE TABLE snapshot_failure_probe (id INTEGER PRIMARY KEY, value TEXT NOT NULL)');
+  const persistence = new SqliteSnapshotPersistence(db, failingStorage, {
+    objectKey: 'system/sqlite/failing.sqlite',
+    maxSnapshotBytes: 10 * 1024 * 1024,
+  });
+
+  const app = express();
+  app.use(express.json());
+  app.use('/api', createSqliteSnapshotWriteBarrier(persistence));
+  app.post('/api/write', (_req, res) => {
+    db.db.prepare('INSERT INTO snapshot_failure_probe (value) VALUES (?)').run('not-acknowledged');
+    res.status(201).json({ ok: true });
+  });
+
+  const server = createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Test HTTP server did not bind a TCP port.');
+  try {
+    const response = await fetch(`http://127.0.0.1:${address.port}/api/write`, { method: 'POST' });
+    assert.equal(response.status, 503);
+    const body = await response.json() as { ok: boolean; error: { code: string } };
+    assert.equal(body.ok, false);
+    assert.equal(body.error.code, 'DURABLE_PERSISTENCE_FAILED');
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    db.close();
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
