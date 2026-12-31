@@ -67,7 +67,22 @@ async function bootstrap() {
   let eventBus: RealtimeEventBus = new InProcessRealtimeEventBus();
   if (pgConnStr) {
     pg = new ProductionPgDatabase({ connectionString: pgConnStr });
-    await pg.runMigrations();
+
+    // Production deployments use a least-privilege runtime role. Schema changes are
+    // applied separately by the migration owner; do not require DDL privileges at boot.
+    const runDatabaseMigrations =
+      (process.env.RUN_DATABASE_MIGRATIONS ?? 'true').trim().toLowerCase() !== 'false';
+    if (runDatabaseMigrations) {
+      await pg.runMigrations();
+    } else {
+      const schemaHealth = await pg.healthCheck();
+      if (!schemaHealth.ok || schemaHealth.migrationCount < 1) {
+        throw new Error(
+          'PostgreSQL schema is not ready. Apply the checked-in migrations before starting with RUN_DATABASE_MIGRATIONS=false.',
+        );
+      }
+    }
+
     eventBus = new PostgresRealtimeEventBus(pg);
   }
   await eventBus.start();
