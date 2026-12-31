@@ -8,6 +8,7 @@ import { BackendDatabase } from './src/server/db';
 import { TelemetryIngestionWorker } from './src/server/mqttWorker';
 import { PostgresCoreRepository } from './src/server/postgres/coreRepository';
 import { CollaborationPgDatabase } from './src/server/collaboration/pgDatabase';
+import { resolveObjectStorageAdapter } from './src/server/storage/objectStorage';
 import { ProductionPgDatabase, resolvePostgresConnectionString } from './src/server/postgres/pgDatabase';
 import {
   InProcessRealtimeEventBus,
@@ -30,6 +31,8 @@ async function bootstrap() {
   const isProd = diag.nodeEnv === 'production';
 
   const db = new BackendDatabase();
+  const objectStorage = resolveObjectStorageAdapter({ localRootDir: db.evidenceDir });
+  const storageBackend = objectStorage.backend;
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
@@ -62,7 +65,6 @@ async function bootstrap() {
 
   const server = http.createServer(app);
   const embeddedMqttEnabled = (process.env.ENABLE_EMBEDDED_MQTT_WORKER ?? 'true').trim().toLowerCase() !== 'false';
-  const storageBackend = (process.env.STORAGE_BACKEND ?? 'local').trim().toLowerCase();
   const pgConnStr = resolvePostgresConnectionString();
 
   let pg: ProductionPgDatabase | null = null;
@@ -164,15 +166,20 @@ async function bootstrap() {
     const collaborationPgHealth = collaborationPgDb ? await collaborationPgDb.checkHealth() : null;
     const requirePg = (process.env.REQUIRE_POSTGRES_IN_PRODUCTION ?? 'false').trim().toLowerCase() === 'true';
     const requireGcs = (process.env.REQUIRE_GCS_IN_PRODUCTION ?? 'false').trim().toLowerCase() === 'true';
+    const requireObjectStorage = (process.env.REQUIRE_OBJECT_STORAGE_IN_PRODUCTION ?? 'false').trim().toLowerCase() === 'true';
     const gcsBucketConfigured = Boolean(
       process.env.GCS_BUCKET_NAME?.trim() && !process.env.GCS_BUCKET_NAME.trim().startsWith('MY_'),
     );
     const pgReady = requirePg
       ? Boolean(pgHealth?.ok && pgHealth.migrationCount > 0 && collaborationPgHealth?.ok)
       : (!pgHealth || pgHealth.ok) && (!collaborationPgHealth || collaborationPgHealth.ok);
+    const gcsStorageConfigured = storageBackend === 'gcs' && gcsBucketConfigured;
+    const neonStorageConfigured = storageBackend === 'neon' && objectStorage.bucketName === process.env.NEON_STORAGE_BUCKET;
     const storageConfigured = requireGcs
-      ? storageBackend === 'gcs' && gcsBucketConfigured
-      : storageBackend === 'local' || (storageBackend === 'gcs' && gcsBucketConfigured);
+      ? gcsStorageConfigured
+      : requireObjectStorage
+        ? gcsStorageConfigured || neonStorageConfigured
+        : storageBackend === 'local' || gcsStorageConfigured || neonStorageConfigured;
     const ready = Boolean(sqliteHealth.ok) && pgReady && storageConfigured;
 
     res.status(ready ? 200 : 503).json({
@@ -200,6 +207,8 @@ async function bootstrap() {
       storage: {
         backend: storageBackend,
         requiredGcs: requireGcs,
+        required: requireGcs || requireObjectStorage,
+        bucketName: objectStorage.bucketName,
         configured: storageConfigured,
         ...(isProd && storageBackend === 'local'
           ? { warning: 'ephemeral_local_storage_in_production' }
@@ -216,6 +225,7 @@ async function bootstrap() {
       mqttWorker,
       pgCore: pgCore ?? undefined,
       pgDb: collaborationPgDb ?? undefined,
+      objectStorage,
       onTelemetryBroadcast: (measurement, alerts) => {
         if (eventBus.mode === 'postgres_outbox') {
           void eventBus.publish({
