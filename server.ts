@@ -52,6 +52,20 @@ async function bootstrap() {
   if (sqliteSnapshots) {
     await sqliteSnapshots.initialize();
   }
+  const sqliteSnapshotInterval = sqliteSnapshots
+    ? setInterval(() => {
+        const snapshotStatus = sqliteSnapshots.getStatus();
+        if (snapshotStatus.pendingChangeCount > 0) {
+          void sqliteSnapshots.flush().catch((error: unknown) => {
+            console.error(JSON.stringify({
+              event: 'sqlite_background_snapshot_failed',
+              message: error instanceof Error ? error.message : 'Unknown snapshot persistence error',
+            }));
+          });
+        }
+      }, 5_000)
+    : null;
+  sqliteSnapshotInterval?.unref();
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
@@ -219,8 +233,15 @@ async function bootstrap() {
         ? await objectStorage.checkHealth()
         : true
     );
+    const snapshotConnectivity = sqliteSnapshots ? await sqliteSnapshots.checkHealth() : false;
+    const snapshotStatus = sqliteSnapshots?.getStatus() ?? null;
     const snapshotReady = requireSnapshot
-      ? Boolean(sqliteSnapshots && await sqliteSnapshots.checkHealth())
+      ? Boolean(
+          snapshotConnectivity &&
+          snapshotStatus?.available &&
+          snapshotStatus.pendingChangeCount === 0 &&
+          !snapshotStatus.lastError
+        )
       : !requireSnapshot;
     const corePersistenceReady = (!requireCorePostgres || corePostgresCutoverComplete) && snapshotReady;
     const ready = Boolean(sqliteHealth.ok) && pgReady && storageConfigured && storageConnected && corePersistenceReady;
@@ -252,7 +273,7 @@ async function bootstrap() {
         cutoverComplete: corePostgresCutoverComplete,
         requiredPostgres: requireCorePostgres,
         snapshotRequired: requireSnapshot,
-        snapshot: sqliteSnapshots?.getStatus() ?? null,
+        snapshot: snapshotStatus,
         restoredFromSnapshotAtBoot: snapshotRestore.restored,
         ready: corePersistenceReady,
         warning: corePostgresCutoverComplete ? undefined : 'core_api_routes_still_use_sqlite_with_remote_snapshot_compatibility',
@@ -385,6 +406,7 @@ async function bootstrap() {
   });
 
   const shutdown = async () => {
+    if (sqliteSnapshotInterval) clearInterval(sqliteSnapshotInterval);
     await mqttWorker.stop();
     if (sqliteSnapshots) {
       await sqliteSnapshots.flush();
