@@ -42,7 +42,9 @@ docker run --rm "${IMAGE_TAG}" /opt/ecosphere-py/bin/python tests/container/scie
 echo "==> [5/6] Verifying F06, F07, and F20 native Python unit test suites inside container"
 docker run --rm "${IMAGE_TAG}" /opt/ecosphere-py/bin/python -m unittest discover -s src/server/digitalTwin/python -p "test_*.py" -v
 docker run --rm "${IMAGE_TAG}" /opt/ecosphere-py/bin/python -m unittest discover -s src/server/impact/python -p "test_*.py" -v
-docker run --rm "${IMAGE_TAG}" /opt/ecosphere-py/bin/pytest scripts/f20_engine/tests -v
+# Run pytest as a module so the /app project root remains on sys.path and
+# imports such as scripts.f20_engine resolve in the production container.
+docker run --rm "${IMAGE_TAG}" /opt/ecosphere-py/bin/python -m pytest scripts/f20_engine/tests -v
 
 echo "==> [6/6] Verifying Express startup, PORT=3000 binding, /api/v1/health, and SIGTERM shutdown"
 docker run -d \
