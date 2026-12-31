@@ -218,6 +218,7 @@ const ReportLinkProblemButton: React.FC<{ itemId: string; resourceTitle: string;
    1. Article / Report / Publication Detail — /research/articles/:articleId
    ========================================================================== */
 export const ResearchArticleDetailPage: React.FC = () => {
+  const { isDemoMode } = useAuth();
   const { articleId } = useParams<{ articleId: string }>();
   const backHref = useBackToHubHref();
   const location = useLocation();
@@ -233,7 +234,8 @@ export const ResearchArticleDetailPage: React.FC = () => {
       let found: ResearchItemRecord | null = null;
       try {
         found = (await fetchResearchItemDetail(articleId)) as unknown as ResearchItemRecord;
-      } catch {
+      } catch (liveError) {
+        if (!isDemoMode) throw liveError;
         found = await defaultDemoRepository.getResearchItemById(articleId);
       }
       setItem(found);
@@ -253,7 +255,7 @@ export const ResearchArticleDetailPage: React.FC = () => {
     } catch {
       setStatus('error');
     }
-  }, [articleId]);
+  }, [articleId, isDemoMode]);
 
   useEffect(() => {
     void loadArticle();
@@ -500,6 +502,7 @@ export const ResearchArticleDetailPage: React.FC = () => {
    2. Dataset Detail — /research/datasets/:datasetId (§12.15)
    ========================================================================== */
 export const ResearchDatasetDetailPage: React.FC = () => {
+  const { isDemoMode } = useAuth();
   const { datasetId } = useParams<{ datasetId: string }>();
   const backHref = useBackToHubHref();
   const location = useLocation();
@@ -514,7 +517,8 @@ export const ResearchDatasetDetailPage: React.FC = () => {
       let found: ResearchItemRecord | null = null;
       try {
         found = (await fetchResearchItemDetail(datasetId)) as unknown as ResearchItemRecord;
-      } catch {
+      } catch (liveError) {
+        if (!isDemoMode) throw liveError;
         found = await defaultDemoRepository.getResearchItemById(datasetId);
       }
       setItem(found);
@@ -522,7 +526,7 @@ export const ResearchDatasetDetailPage: React.FC = () => {
     } catch {
       setStatus('error');
     }
-  }, [datasetId]);
+  }, [datasetId, isDemoMode]);
 
   useEffect(() => {
     void loadDataset();
@@ -882,6 +886,7 @@ export const ResearchDatasetDetailPage: React.FC = () => {
    3. Project Detail — /research/projects/:projectId (§12.15)
    ========================================================================== */
 export const ResearchProjectDetailPage: React.FC = () => {
+  const { isDemoMode } = useAuth();
   const { projectId } = useParams<{ projectId: string }>();
   const backHref = useBackToHubHref();
   const location = useLocation();
@@ -896,7 +901,8 @@ export const ResearchProjectDetailPage: React.FC = () => {
       let found: ResearchItemRecord | null = null;
       try {
         found = (await fetchResearchItemDetail(projectId)) as unknown as ResearchItemRecord;
-      } catch {
+      } catch (liveError) {
+        if (!isDemoMode) throw liveError;
         found = await defaultDemoRepository.getResearchItemById(projectId);
       }
       setProject(found);
@@ -904,7 +910,7 @@ export const ResearchProjectDetailPage: React.FC = () => {
     } catch {
       setStatus('error');
     }
-  }, [projectId]);
+  }, [projectId, isDemoMode]);
 
   useEffect(() => {
     void loadProject();
