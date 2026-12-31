@@ -22,6 +22,7 @@ import {
 } from '../../components/ui';
 import { DataProvenanceLabel, VerificationBadge } from '../../components/data';
 import { defaultDemoRepository } from '../../data/demo/demoRepository';
+import { apiRequest } from '../../services/apiClient';
 import { formatTimestampPair } from '../../data/provenance';
 import type {
   CommunityReportRecord,
@@ -84,7 +85,7 @@ const FOUR_WAYS_TO_CONTRIBUTE: ContributionPath[] = [
 ];
 
 export const CommunityPage: React.FC = () => {
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, isDemoMode } = useAuth();
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [reports, setReports] = useState<CommunityReportRecord[]>([]);
   const [observations, setObservations] = useState<ObservationRecord[]>([]);
@@ -97,19 +98,34 @@ export const CommunityPage: React.FC = () => {
   const loadCommunityData = useCallback(async () => {
     setStatus('loading');
     try {
-      const [rep, obs, inv] = await Promise.all([
-        defaultDemoRepository.getCommunityReports(),
-        defaultDemoRepository.getObservations(),
-        defaultDemoRepository.getInterventions(),
-      ]);
-      setReports(rep);
-      setObservations(obs);
-      setInterventions(inv);
+      if (isDemoMode) {
+        const [rep, obs, inv] = await Promise.all([
+          defaultDemoRepository.getCommunityReports(),
+          defaultDemoRepository.getObservations(),
+          defaultDemoRepository.getInterventions(),
+        ]);
+        setReports(rep);
+        setObservations(obs);
+        setInterventions(inv);
+      } else {
+        const response = await apiRequest<{ ok: boolean; reports: CommunityReportRecord[] }>('/reports');
+        if (!response.ok || !response.data) {
+          throw new Error(response.error?.message || 'Live community reports are temporarily unavailable.');
+        }
+        setReports(response.data.reports.filter((report) => !report.isDemo));
+        // The public API currently exposes citizen reports, but not a combined
+        // public station-observation/intervention feed. Never substitute demo fixtures here.
+        setObservations([]);
+        setInterventions([]);
+      }
       setStatus('ready');
     } catch {
+      setReports([]);
+      setObservations([]);
+      setInterventions([]);
       setStatus('error');
     }
-  }, []);
+  }, [isDemoMode]);
 
   useEffect(() => {
     void loadCommunityData();
@@ -125,6 +141,11 @@ export const CommunityPage: React.FC = () => {
               <span className="type-eyebrow text-[var(--color-text-accent)]">
                 Community participation · Modules 05 &amp; 07
               </span>
+              <Badge
+                text={isDemoMode ? 'DEMO SAMPLE DATA' : 'LIVE PUBLIC REPORTS'}
+                tone={isDemoMode ? 'simulated' : 'success'}
+                size="sm"
+              />
             </div>
             <h1 tabIndex={-1} className="type-display-l text-[var(--color-text-primary)] outline-none">
               Shared local observations, reviewed openly and respectfully
@@ -251,7 +272,7 @@ export const CommunityPage: React.FC = () => {
           <ErrorState
             variant="panel"
             kind="network"
-            message="Could not load sample community reports."
+            message="Could not load community reports."
             onRetry={() => void loadCommunityData()}
           />
         ) : (
