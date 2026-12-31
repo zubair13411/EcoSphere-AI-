@@ -63,7 +63,8 @@ ENV PATH="${VIRTUAL_ENV}/bin:${PATH}"
 ENV PYTHON_EXECUTABLE=/opt/ecosphere-py/bin/python
 ENV ECOSPHERE_PYTHON_BIN=/opt/ecosphere-py/bin/python
 ENV F20_PYTHON_BIN=/opt/ecosphere-py/bin/python
-ENV PROJ_DATA=/usr/share/proj
+ENV PROJ_DATA=/opt/ecosphere-py/lib/python3.11/site-packages/pyproj/proj_dir/share/proj
+ENV PROJ_LIB=/opt/ecosphere-py/lib/python3.11/site-packages/pyproj/proj_dir/share/proj
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 
