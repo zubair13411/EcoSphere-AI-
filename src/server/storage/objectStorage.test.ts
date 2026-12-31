@@ -313,12 +313,22 @@ test('NeonObjectStorageAdapter health probe verifies signed HEAD and fails close
       lastRequest = { method: init?.method, url };
       const headers = init?.headers as Record<string, string>;
       assert.match(headers.authorization, /^AWS4-HMAC-SHA256/);
-      return new Response(null, { status: 404 });
+      return new Response(null, { status: 200 });
     },
   });
   assert.equal(await healthy.checkHealth(), true);
   assert.equal(lastRequest.method, 'HEAD');
-  assert.match(lastRequest.url ?? '', /_ecosphere\/healthcheck\.txt$/);
+  assert.equal(new URL(lastRequest.url ?? '').pathname, '/ecosphere-artifacts');
+
+  const missingBucket = new NeonObjectStorageAdapter({
+    bucketName: 'ecosphere-artifacts',
+    endpoint: 'https://branch.storage.example.neon.tech',
+    region: 'ap-southeast-1',
+    accessKeyId: 'nak_test_access_id',
+    secretAccessKey: 'test-only-secret',
+    fetchImpl: async () => new Response(null, { status: 404 }),
+  });
+  assert.equal(await missingBucket.checkHealth(), false);
 
   const unavailable = new NeonObjectStorageAdapter({
     bucketName: 'ecosphere-artifacts',
