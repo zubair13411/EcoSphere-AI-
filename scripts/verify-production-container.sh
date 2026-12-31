@@ -79,6 +79,7 @@ EXIT_CODE="$(docker inspect "${CONTAINER_NAME}" --format '{{.State.ExitCode}}')"
 echo "Container exited cleanly with code: ${EXIT_CODE}"
 if [ "${EXIT_CODE}" -ne 0 ] && [ "${EXIT_CODE}" -ne 143 ]; then
   echo "ERROR: Unexpected non-graceful exit code: ${EXIT_CODE}" >&2
+  docker logs "${CONTAINER_NAME}" >&2 || true
   exit 1
 fi
 
