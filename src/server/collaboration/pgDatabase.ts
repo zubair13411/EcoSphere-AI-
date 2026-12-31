@@ -395,9 +395,15 @@ export class CollaborationPgDatabase implements PgExecutor {
       options.storageDir ?? path.join(baseDataDir, 'f19-evidence-objects'),
     );
 
+    const resolvedConnStr =
+      process.env.F19_PG_CONNECTION_STRING?.trim() ||
+      process.env.DATABASE_URL?.trim() ||
+      process.env.CLOUD_SQL_DATABASE_URL?.trim() ||
+      '';
+
     const hasExternalEnv = Boolean(
       !options.inMemory &&
-        (process.env.F19_PG_CONNECTION_STRING?.trim() ||
+        ((resolvedConnStr && !resolvedConnStr.startsWith('MY_')) ||
           (process.env.PGHOST?.trim() &&
             process.env.PGDATABASE?.trim() &&
             process.env.PGUSER?.trim())),
@@ -412,12 +418,18 @@ export class CollaborationPgDatabase implements PgExecutor {
     }
 
     if (this.mode === 'pg-external') {
-      const connStr = process.env.F19_PG_CONNECTION_STRING?.trim();
+      const connStr = resolvedConnStr && !resolvedConnStr.startsWith('MY_') ? resolvedConnStr : '';
+      const poolMax = Number(process.env.PG_POOL_MAX || 10);
+      const useSsl =
+        process.env.PGSSL === 'true' ||
+        process.env.PGSSL === 'require' ||
+        (connStr.includes('sslmode=require') && !connStr.includes('host=%2Fcloudsql'));
       this.pool = connStr
         ? new Pool({
             connectionString: connStr,
-            max: 10,
+            max: Number.isFinite(poolMax) && poolMax > 0 ? poolMax : 10,
             idleTimeoutMillis: 30_000,
+            ssl: useSsl ? { rejectUnauthorized: true } : undefined,
           })
         : new Pool({
             host: process.env.PGHOST,
@@ -426,7 +438,7 @@ export class CollaborationPgDatabase implements PgExecutor {
             user: process.env.PGUSER,
             password: process.env.PGPASSWORD,
             ssl: process.env.PGSSL === 'true' ? { rejectUnauthorized: true } : false,
-            max: 10,
+            max: Number.isFinite(poolMax) && poolMax > 0 ? poolMax : 10,
             idleTimeoutMillis: 30_000,
           });
     } else if (this.mode === 'pglite-embedded') {

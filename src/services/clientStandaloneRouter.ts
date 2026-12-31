@@ -57,6 +57,7 @@ export function isStandaloneHost(): boolean {
     host.includes('netlify.app') ||
     host.includes('vercel.app') ||
     host.includes('pages.dev') ||
+    host.includes('workers.dev') ||
     host.includes('github.io') ||
     host.includes('web.app') ||
     host.includes('firebaseapp.com') ||

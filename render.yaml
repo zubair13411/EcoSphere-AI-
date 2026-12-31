@@ -1,0 +1,51 @@
+# EcoSphere AI — 100% Free, Zero-Credit-Card Deployment Blueprint (Render Free + Neon/Supabase Free + Netlify/Cloudflare Free)
+#
+# Use this Blueprint when deploying without a Google Cloud Billing account:
+#   1. Backend + Python 3.11 + WebSockets: Render Web Service (Free tier, no card required)
+#   2. PostgreSQL (optional/recommended): Neon Free (0.5 GB, no card) or Supabase Free (500 MB, no card) -> set DATABASE_URL
+#   3. Auth: Firebase Authentication Spark plan (already configured in firebase-applet-config.json, no card)
+#   4. Frontend: Netlify (ecosphereaii.netlify.app) or Cloudflare Workers (wrangler.jsonc) -> set VITE_API_BASE_URL to your Render URL
+#
+# Note: Render Free web services spin down after 15 minutes of inactivity (~30-50s cold start on first request).
+
+services:
+  - type: web
+    name: ecosphere-backend
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    region: singapore
+    healthCheckPath: /api/v1/health/live
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "10000"
+      - key: ENABLE_EMBEDDED_MQTT_WORKER
+        value: "true"
+      - key: STORAGE_BACKEND
+        value: local
+      - key: REQUIRE_GCS_IN_PRODUCTION
+        value: "false"
+      - key: REQUIRE_POSTGRES_IN_PRODUCTION
+        value: "false"
+      - key: POSTGRES_DRIVER
+        value: pg
+      - key: PG_POOL_MAX
+        value: "5"
+      - key: PYTHON_EXECUTABLE
+        value: /opt/ecosphere-py/bin/python
+      - key: CORS_ORIGINS
+        value: https://ecosphereaii.netlify.app
+      - key: APP_URL
+        value: https://ecosphereaii.netlify.app
+      # Paste your free Neon/Supabase Postgres connection string (or leave blank to start with SQLite + embedded F19 PGlite):
+      - key: DATABASE_URL
+        sync: false
+      # Optional free MQTT over TLS broker (e.g. HiveMQ Cloud Serverless / EMQX Serverless):
+      - key: MQTT_BROKER_URL
+        sync: false
+      - key: MQTT_USERNAME
+        sync: false
+      - key: MQTT_PASSWORD
+        sync: false
