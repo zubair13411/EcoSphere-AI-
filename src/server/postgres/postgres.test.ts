@@ -202,6 +202,42 @@ test('PostgresCoreRepository supports users, devices, idempotent telemetry, roll
     const obj = await repo.getStorageObject('gcs', 'evidence/u-pg-1/sample.pdf');
     assert.equal(obj?.bucketName, 'ecosphere-staging-artifacts');
     assert.equal(obj?.sizeBytes, 1024);
+
+    // Evidence metadata flags are stored as BIGINT for the SQLite schema parity.
+    // The reader must decode the numeric string '0' as false, not JavaScript truthy.
+    await repo.saveEvidenceMetadata({
+      id: 'ev-meta-false',
+      reportId: 'rep-pg-001',
+      ownerUid: 'u-pg-1',
+      originalFileName: 'original.pdf',
+      safeStorageName: 'safe-original.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 1024,
+      sha256: 'b'.repeat(64),
+      exifStripped: false,
+      originalPath: 'evidence/u-pg-1/original.pdf',
+      publicPath: 'evidence/u-pg-1/public.pdf',
+      createdAt: now,
+    });
+    const unstrippedMeta = await repo.getEvidenceMetadata('ev-meta-false');
+    assert.equal(unstrippedMeta?.exifStripped, false, 'BIGINT zero must decode as false');
+
+    await repo.saveEvidenceMetadata({
+      id: 'ev-meta-true',
+      reportId: 'rep-pg-001',
+      ownerUid: 'u-pg-1',
+      originalFileName: 'photo.jpg',
+      safeStorageName: 'safe-photo.jpg',
+      mimeType: 'image/jpeg',
+      sizeBytes: 2048,
+      sha256: 'c'.repeat(64),
+      exifStripped: true,
+      originalPath: 'evidence/u-pg-1/photo.jpg',
+      publicPath: 'evidence/u-pg-1/photo-public.jpg',
+      createdAt: now,
+    });
+    const strippedMeta = await repo.getEvidenceMetadata('ev-meta-true');
+    assert.equal(strippedMeta?.exifStripped, true, 'BIGINT one must decode as true');
   } finally {
     await pg.close();
   }
