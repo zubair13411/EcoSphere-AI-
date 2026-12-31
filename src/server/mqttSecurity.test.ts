@@ -18,6 +18,7 @@ import type {
 class FakeMqttClient extends EventEmitter {
   subscriptions: Array<{ topic: string; qos?: number }> = [];
   ended = false;
+  lastMessageError: Error | null = null;
   lastUrl = '';
   lastOptions: IClientOptions | undefined;
 
@@ -42,9 +43,24 @@ class FakeMqttClient extends EventEmitter {
     return this;
   }
 
-  emitMessage(topic: string, payload: string | Record<string, unknown>): void {
+  handleMessage(
+    packet: { topic: string; payload: Buffer },
+    callback: (error?: Error) => void,
+  ): void {
+    this.emit('message', packet.topic, packet.payload, packet);
+    callback();
+  }
+
+  emitMessage(topic: string, payload: string | Record<string, unknown>): Promise<void> {
     const text = typeof payload === 'string' ? payload : JSON.stringify(payload);
-    this.emit('message', topic, Buffer.from(text, 'utf8'));
+    const packet = { topic, payload: Buffer.from(text, 'utf8') };
+    return new Promise((resolve, reject) => {
+      this.handleMessage(packet, (error) => {
+        this.lastMessageError = error ?? null;
+        if (error) reject(error);
+        else resolve();
+      });
+    });
   }
 }
 
@@ -83,7 +99,10 @@ function makeTestDevice(
   };
 }
 
-function setupMqttEnv() {
+function setupMqttEnv(hooks?: {
+  onTelemetryAccepted?: () => Promise<void> | void;
+  onMessageProcessed?: () => Promise<void> | void;
+}) {
   const storageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecosphere-mqtt-sec-'));
   const db = new BackendDatabase({ dbPath: ':memory:', storageDir });
   const fakeClients: FakeMqttClient[] = [];
@@ -99,7 +118,10 @@ function setupMqttEnv() {
 
   const worker = new TelemetryIngestionWorker(
     db,
-    (m, alerts) => accepted.push({ m, alerts }),
+    async (m, alerts) => {
+      accepted.push({ m, alerts });
+      await hooks?.onTelemetryAccepted?.();
+    },
     {
       brokerUrl: 'mqtts://user:supersecret@broker.example.test:8883',
       topicPattern: 'ecosphere/devices/+/telemetry',
@@ -107,6 +129,7 @@ function setupMqttEnv() {
       password: 'broker-password-xyz',
       connectFn,
       watchdogIntervalMs: 0,
+      onMessageProcessed: hooks?.onMessageProcessed,
     },
   );
 
@@ -186,6 +209,76 @@ function setupMqttEnv() {
 }
 
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+test('MQTT acknowledgement waits for durable message processing', async () => {
+  let releasePersistence!: () => void;
+  let persistenceStarted = false;
+  let acknowledged = false;
+  const persistenceGate = new Promise<void>((resolve) => { releasePersistence = resolve; });
+  const env = setupMqttEnv({
+    onMessageProcessed: async () => {
+      persistenceStarted = true;
+      await persistenceGate;
+    },
+  });
+
+  try {
+    env.worker.start();
+    const client = env.fakeClients[0];
+    client.emit('connect');
+    const delivery = client.emitMessage('ecosphere/devices/dev-phys-01/telemetry', {
+      deviceId: 'dev-phys-01',
+      deviceToken: env.creds.physical,
+      measurementId: 'm-durable-ack',
+      measuredAt: new Date().toISOString(),
+      measurementType: 'pm25',
+      value: 18,
+      unit: 'ug/m3',
+    }).then(() => { acknowledged = true; });
+
+    await flush();
+    assert.equal(persistenceStarted, true, 'durability hook must start');
+    assert.equal(acknowledged, false, 'MQTT callback must remain pending during persistence');
+
+    releasePersistence();
+    await delivery;
+    assert.equal(acknowledged, true);
+    assert.equal(env.worker.getStatus().messagesProcessed, 1);
+  } finally {
+    releasePersistence();
+    await env.cleanup();
+  }
+});
+
+test('MQTT persistence failure fails packet handling instead of acknowledging it', async () => {
+  const env = setupMqttEnv({
+    onMessageProcessed: async () => {
+      throw new Error('remote snapshot write failed');
+    },
+  });
+
+  try {
+    env.worker.start();
+    const client = env.fakeClients[0];
+    client.emit('connect');
+    await assert.rejects(
+      client.emitMessage('ecosphere/devices/dev-phys-01/telemetry', {
+        deviceId: 'dev-phys-01',
+        deviceToken: env.creds.physical,
+        measurementId: 'm-durable-failure',
+        measuredAt: new Date().toISOString(),
+        measurementType: 'pm25',
+        value: 19,
+        unit: 'ug/m3',
+      }),
+      /remote snapshot write failed/,
+    );
+    assert.equal(env.worker.getStatus().status, 'ERROR');
+    assert.equal(env.worker.getStatus().messagesProcessed, 0);
+  } finally {
+    await env.cleanup();
+  }
+});
 
 test('parseTelemetryTopic strictly enforces ecosphere/devices/{deviceId}/telemetry', () => {
   assert.deepEqual(parseTelemetryTopic('ecosphere/devices/dev-phys-01/telemetry'), {
