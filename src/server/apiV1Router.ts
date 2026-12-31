@@ -1144,7 +1144,7 @@ export function createApiV1Router(deps: ApiRouterDeps): Router {
       res.setHeader('Content-Type', objectInfo.contentType || meta.mimeType);
       res.setHeader('Content-Length', String(bytes.byteLength));
       res.setHeader('Content-Disposition', `inline; filename="${safeDispName}"`);
-      res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+      res.setHeader('Cache-Control', 'private, no-store');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.send(bytes);
     } catch (storageError) {
