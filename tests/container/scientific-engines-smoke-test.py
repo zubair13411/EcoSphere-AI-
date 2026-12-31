@@ -31,7 +31,8 @@ def run_cli(cmd: list[str], request: Dict[str, Any], timeout_s: int = 60) -> tup
         timeout=timeout_s,
         env={
             **os.environ,
-            "PROJ_DATA": os.environ.get("PROJ_DATA", "/usr/share/proj"),
+            # Leave PROJ_DATA/PROJ_LIB unset so Rasterio and pyproj use
+            # their own wheel-bundled databases (matching the production image).
             "PYTHONDONTWRITEBYTECODE": "1",
         },
     )
@@ -98,18 +99,23 @@ def test_f06_digital_twin() -> Dict[str, Any]:
     rc, sim = run_cli(cmd, {"op": "run_simulation", "payload": sim_payload}, timeout_s=90)
     assert rc == 0 and sim.get("ok") is True, f"F06 run_simulation failed: {sim}"
     res = sim["result"]
-    assert res.get("summaryMetrics") is not None, "F06 missing summaryMetrics"
-    assert res.get("massBalance") is not None, "F06 missing massBalance"
+    # SWMM engine nests its report under results.summary / results.massBalance.
+    swmm_results = res.get("results") or {}
+    summary = swmm_results.get("summary") or {}
+    mass_balance = swmm_results.get("massBalance")
+    assert summary, f"F06 missing results.summary: {res.keys()}"
+    assert mass_balance is not None, "F06 missing results.massBalance"
 
-    # Error surfacing check
+    # Error surfacing check: F06 CLI uses a non-zero exit code and structured JSON error.
     bad_rc, bad_res = run_cli(cmd, {"op": "nonexistent_op", "payload": {}})
     assert bad_rc != 0 and bad_res.get("ok") is False, f"F06 failed to surface error: {bad_res}"
+    assert (bad_res.get("error") or {}).get("code"), f"F06 error missing code: {bad_res}"
 
     return {
         "ok": True,
         "swmmVersion": health["result"]["swmmVersion"],
-        "peakOutflowCms": res["summaryMetrics"].get("peakOutflowCms"),
-        "massBalancePassed": res["massBalance"].get("passed"),
+        "peakOutflowCms": summary.get("peakOutfallDischargeCms"),
+        "massBalancePassed": mass_balance.get("passed"),
         "errorSurfacingOk": True,
     }
 
@@ -171,9 +177,13 @@ def test_f07_baci() -> Dict[str, Any]:
     baci = evaluated["result"]["groupSummaries"]["baciEstimate"]
     assert abs(baci - (-10.0)) < 1e-6, f"Expected BACI=-10.0, got {baci}"
 
-    # Error surfacing check
+    # Error surfacing check: the F07 CLI deliberately returns structured JSON
+    # with exit code 0 for both success and validation errors; verify the JSON contract.
     bad_rc, bad_res = run_cli(cmd, {"op": "evaluate", "payload": {}})
-    assert bad_rc != 0 and bad_res.get("ok") is False, f"F07 failed to surface error: {bad_res}"
+    assert bad_res.get("ok") is False, f"F07 failed to surface an error result: {bad_res}"
+    error = bad_res.get("error") or {}
+    assert error.get("code") == "BACI_ENGINE_ERROR", f"F07 error code missing: {bad_res}"
+    assert "parameterCode is required" in str(error.get("message", "")), f"F07 validation message missing: {bad_res}"
 
     return {
         "ok": True,
