@@ -204,6 +204,8 @@ export async function fetchOpenMeteoAirQuality(options?: {
   lng?: number;
   siteName?: string;
   timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+  maxRetries?: number;
 }): Promise<ProviderFetchResult> {
   const lat = Number.isFinite(options?.lat) ? Number(options!.lat) : 51.5072;
   const lng = Number.isFinite(options?.lng) ? Number(options!.lng) : -0.1276;
@@ -218,7 +220,11 @@ export async function fetchOpenMeteoAirQuality(options?: {
     url.searchParams.set('current', 'pm10,pm2_5,nitrogen_dioxide,ozone,us_aqi,european_aqi');
     url.searchParams.set('timezone', 'UTC');
 
-    const json = (await safeFetchJson(url.toString(), {}, options?.timeoutMs)) as {
+    const json = (await safeFetchJson(url.toString(), {
+      ...(options?.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      ...(options?.maxRetries !== undefined ? { maxRetries: options.maxRetries } : {}),
+      ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    })) as {
       latitude?: number;
       longitude?: number;
       current?: Record<string, string | number | null>;
@@ -405,6 +411,8 @@ export async function fetchUsgsWaterServices(options?: {
   startDT?: string;
   endDT?: string;
   timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+  maxRetries?: number;
 }): Promise<ProviderFetchResult> {
   const sites = options?.siteIds?.length ? options.siteIds : ['01646500', '11447650'];
   const fetchedAt = new Date().toISOString();
@@ -426,7 +434,11 @@ export async function fetchUsgsWaterServices(options?: {
       url.searchParams.set('period', 'PT2H');
     }
 
-    const json = (await safeFetchJson(url.toString(), {}, options?.timeoutMs)) as {
+    const json = (await safeFetchJson(url.toString(), {
+      ...(options?.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      ...(options?.maxRetries !== undefined ? { maxRetries: options.maxRetries } : {}),
+      ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    })) as {
       value?: {
         timeSeries?: Array<{
           sourceInfo?: {
