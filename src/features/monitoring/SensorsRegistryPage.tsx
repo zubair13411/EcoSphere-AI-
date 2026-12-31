@@ -22,6 +22,7 @@ import {
   type FleetSummaryCountsDto,
   type MonitoringStationDto,
   type MqttWorkerStatusDto,
+  formatMqttStatusDisplay,
   getDisplayDeviceStatus,
   getOperationalBadgeTone,
 } from './monitoringTypes';
@@ -235,15 +236,14 @@ export const SensorsRegistryPage: React.FC<{ routeMeta: RouteMeta }> = ({ routeM
                     <p className="text-[var(--color-text-muted)]">
                       {mqttStatus.configured
                         ? `Topic: ${mqttStatus.topicPattern} · Processed: ${mqttStatus.messagesProcessed} · Dead letters: ${mqttStatus.deadLetters}`
-                        : 'Authenticated HTTPS REST telemetry ingestion is active for real-time hardware and station feeds.'}
+                        : 'Authenticated HTTPS REST telemetry ingestion is active. Optional MQTT broker streaming enables automatically when MQTT_BROKER_URL is set on the server.'}
                     </p>
                   </div>
                 </div>
-                <Badge
-                  text={mqttStatus.status === 'CONNECTED' ? 'CONNECTED' : mqttStatus.status}
-                  tone={mqttStatus.status === 'CONNECTED' ? 'success' : 'neutral'}
-                  size="sm"
-                />
+                {(() => {
+                  const display = formatMqttStatusDisplay(mqttStatus.status);
+                  return <Badge text={display.text} tone={display.tone} size="sm" />;
+                })()}
               </div>
             )}
 

@@ -853,9 +853,10 @@ export function buildTrendsDataset(params: {
       };
     }
 
+    const isWaterDoSeries = forecast.parameter.toLowerCase().includes('oxygen') || forecast.parameter.toLowerCase() === 'do';
     const obsSeries: ChartSeries = {
       id: 'do-observed',
-      label: 'Station A Observed',
+      label: forecast.isDemo ? 'Station A Observed' : `${forecast.location?.label ?? 'Live Feed'} Observed`,
       origin: 'MEASURED',
       isSimulated: false,
       strokeKind: 'solid',
@@ -889,14 +890,17 @@ export function buildTrendsDataset(params: {
 
     const numericObs = obsSeries.points.filter((p) => p.value !== null).map((p) => p.value as number);
     const gapCount = obsSeries.points.filter((p) => p.value === null).length;
+    const metricShort = isWaterDoSeries ? 'DO' : forecast.parameter;
     const comparisonNote =
       numericObs.length >= 2
-        ? `Observed DO moved from ${numericObs[0]} to ${numericObs[numericObs.length - 1]} ${forecast.unit} across ${numericObs.length} valid points (${gapCount} null gap preserved).`
+        ? `Observed ${metricShort} moved from ${numericObs[0]} to ${numericObs[numericObs.length - 1]} ${forecast.unit} across ${numericObs.length} valid points (${gapCount} null gap preserved).`
         : `${numericObs.length} valid observed points shown (${gapCount} gaps preserved).`;
 
     return {
       datasetKey,
-      title: 'Dissolved Oxygen Observations & 24h Forecast',
+      title: isWaterDoSeries
+        ? 'Dissolved Oxygen Observations & 24h Forecast'
+        : `${forecast.indicator} (${forecast.horizon} Forecast)`,
       description: forecast.limitations,
       metric: forecast.parameter,
       unit: forecast.unit,
@@ -914,9 +918,11 @@ export function buildTrendsDataset(params: {
         confidenceReason: forecast.confidenceReason,
       },
       series,
-      referenceBand: { min: 6.0, max: 9.0, label: 'Healthy DO target (>= 6.0)' },
+      referenceBand: isWaterDoSeries
+        ? { min: 6.0, max: 9.0, label: 'Healthy DO target (>= 6.0)' }
+        : undefined,
       status: 'ready',
-      emptyTitle: 'No dissolved oxygen points',
+      emptyTitle: 'No trend points',
       emptyReason: 'No records found.',
       comparisonNote,
     };
@@ -959,18 +965,24 @@ export function buildTrendsDataset(params: {
       quality: m.quality,
     }));
 
+    const waterSourceName =
+      Array.from(new Set(waterList.map((m) => m.sourceName).filter(Boolean))).join(', ') ||
+      (isDemoMode ? 'Water Stations A & C' : 'Water Monitoring Feeds');
+
     return {
       datasetKey,
-      title: 'Water Measurements Snapshot by Parameter',
-      description: 'Includes GOOD, SUSPECT turbidity, and MISSING conductivity (omitted cleanly, never 0).',
+      title: isDemoMode ? 'Water Measurements Snapshot by Parameter' : 'Live Water Measurements by Parameter',
+      description: isDemoMode
+        ? 'Includes GOOD, SUSPECT turbidity, and MISSING conductivity (omitted cleanly, never 0).'
+        : 'Latest physical sensor and official external water quality measurements.',
       metric: 'Water indicators',
       unit: 'recorded unit per row',
-      locationLabel: selectedAreaLabel,
+      locationLabel: waterList[0].location?.label ?? selectedAreaLabel,
       timeRangeLabel,
       lastUpdatedAt: waterList[0].observedAt,
       provenance: {
-        origin: 'MEASURED',
-        sourceName: 'Water Stations A & C',
+        origin: waterList.some((m) => m.origin === 'MEASURED') ? 'MEASURED' : 'IMPORTED',
+        sourceName: waterSourceName,
         observedAt: waterList[0].observedAt,
         isDemo: isDemoMode,
         isSimulated: false,
@@ -980,7 +992,7 @@ export function buildTrendsDataset(params: {
         {
           id: 'water-params',
           label: 'Recorded water values',
-          origin: 'MEASURED',
+          origin: waterList.some((m) => m.origin === 'MEASURED') ? 'MEASURED' : 'IMPORTED',
           isSimulated: false,
           points,
         },
@@ -1048,32 +1060,48 @@ export function buildTrendsDataset(params: {
       };
     }
 
+    const hasRealAir = airList.some((m) => !m.isSimulated);
+    const allSimulatedAir = airList.every((m) => m.isSimulated);
+    const airSourceName =
+      Array.from(new Set(airList.map((m) => m.sourceName).filter(Boolean))).join(', ') ||
+      (allSimulatedAir ? 'SIMULATED Air Node S1 & Spatial Model' : 'Air Quality Feeds');
+
     return {
       datasetKey,
-      title: 'Air Quality Readings (SIMULATED Node S1)',
-      description: 'Software-generated particulate values and model NO2 interpolation; excluded from physical advisories.',
-      metric: 'Particulate & NO2',
+      title: allSimulatedAir
+        ? 'Air Quality Readings (SIMULATED Node S1)'
+        : 'Live Air Quality Readings',
+      description: allSimulatedAir
+        ? 'Software-generated particulate values and model NO2 interpolation; excluded from physical advisories.'
+        : 'Official external and registered station atmospheric quality measurements.',
+      metric: 'Particulate & gases',
       unit: 'µg/m³',
       locationLabel: airList[0].location?.label ?? selectedAreaLabel,
       timeRangeLabel,
       lastUpdatedAt: airList[0].observedAt,
       provenance: {
-        origin: 'INFERRED',
-        sourceName: 'SIMULATED Air Node S1 & Spatial Model',
+        origin: allSimulatedAir ? 'INFERRED' : 'IMPORTED',
+        sourceName: airSourceName,
         observedAt: airList[0].observedAt,
-        isDemo: true,
-        isSimulated: true,
-        quality: 'GOOD',
-        confidence: 'MEDIUM',
-        confidenceReason: 'Purely synthetic waveform plus coarse interpolation.',
+        isDemo: isDemoMode,
+        isSimulated: allSimulatedAir,
+        quality: airList.some((m) => m.quality === 'POOR')
+          ? 'POOR'
+          : airList.some((m) => m.quality === 'SUSPECT')
+            ? 'SUSPECT'
+            : 'GOOD',
+        confidence: hasRealAir ? 'HIGH' : 'MEDIUM',
+        confidenceReason: allSimulatedAir
+          ? 'Purely synthetic waveform plus coarse interpolation.'
+          : 'Retrieved from connected official atmospheric feeds.',
       },
       series: [
         {
-          id: 'air-sim-values',
-          label: 'Simulated Air Readings',
-          origin: 'INFERRED',
-          isInferred: true,
-          isSimulated: true,
+          id: allSimulatedAir ? 'air-sim-values' : 'air-live-values',
+          label: allSimulatedAir ? 'Simulated Air Readings' : 'Live Air Readings',
+          origin: allSimulatedAir ? 'INFERRED' : 'IMPORTED',
+          isInferred: allSimulatedAir,
+          isSimulated: allSimulatedAir,
           points: airList.map((m) => ({
             timestamp: m.observedAt,
             label: m.parameter,
@@ -1083,9 +1111,11 @@ export function buildTrendsDataset(params: {
         },
       ],
       status: 'ready',
-      emptyTitle: 'No simulated air readings',
+      emptyTitle: 'No air readings',
       emptyReason: 'None available.',
-      comparisonNote: `${airList.length} simulated air records shown (clearly segregated from physical water/soil observations).`,
+      comparisonNote: allSimulatedAir
+        ? `${airList.length} simulated air records shown (clearly segregated from physical water/soil observations).`
+        : `${airList.length} live air quality readings from ${airSourceName}.`,
     };
   }
 
@@ -1119,18 +1149,24 @@ export function buildTrendsDataset(params: {
       };
     }
 
+    const soilSourceName =
+      Array.from(new Set(soilList.map((m) => m.sourceName).filter(Boolean))).join(', ') ||
+      (isDemoMode ? 'Soil Plot B Import' : 'Soil Monitoring Feeds');
+
     return {
       datasetKey,
-      title: 'Soil Moisture & Organic Carbon Checks',
-      description: 'Imported plot tests showing GOOD moisture vs POOR organic carbon tray deviation.',
+      title: isDemoMode ? 'Soil Moisture & Organic Carbon Checks' : 'Live Soil Health Readings',
+      description: isDemoMode
+        ? 'Imported plot tests showing GOOD moisture vs POOR organic carbon tray deviation.'
+        : 'Recorded sensor and imported soil measurements.',
       metric: 'Soil indicators',
       unit: '% / % vol',
       locationLabel: soilList[0].location?.label ?? selectedAreaLabel,
       timeRangeLabel,
       lastUpdatedAt: soilList[0].observedAt,
       provenance: {
-        origin: 'IMPORTED',
-        sourceName: 'Soil Plot B Import',
+        origin: soilList.some((m) => m.origin === 'MEASURED') ? 'MEASURED' : 'IMPORTED',
+        sourceName: soilSourceName,
         observedAt: soilList[0].observedAt,
         isDemo: isDemoMode,
         isSimulated: false,
@@ -1139,12 +1175,12 @@ export function buildTrendsDataset(params: {
       series: [
         {
           id: 'soil-checks',
-          label: 'Imported Soil Metrics',
-          origin: 'IMPORTED',
+          label: isDemoMode ? 'Imported Soil Metrics' : 'Recorded Soil Metrics',
+          origin: soilList.some((m) => m.origin === 'MEASURED') ? 'MEASURED' : 'IMPORTED',
           isSimulated: false,
           points: soilList.map((m) => ({
             timestamp: m.observedAt,
-            label: `${m.parameter} (${m.depthCm ?? '?'} cm)`,
+            label: m.depthCm != null ? `${m.parameter} (${m.depthCm} cm)` : m.parameter,
             value: sanitizeFiniteNumber(m.value),
             quality: m.quality,
           })),
@@ -1153,7 +1189,7 @@ export function buildTrendsDataset(params: {
       status: 'ready',
       emptyTitle: 'No soil measurements',
       emptyReason: 'None available.',
-      comparisonNote: `${soilList.length} imported soil records (${soilList.filter((m) => m.quality === 'POOR').length} flagged POOR).`,
+      comparisonNote: `${soilList.length} soil records (${soilList.filter((m) => m.quality === 'POOR').length} flagged POOR).`,
     };
   }
 

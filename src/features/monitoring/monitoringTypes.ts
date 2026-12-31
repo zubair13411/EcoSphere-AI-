@@ -256,6 +256,28 @@ export interface MqttWorkerStatusDto {
   lastMessageAt: string | null;
 }
 
+export function formatMqttStatusDisplay(
+  status: MqttWorkerStatusDto['status'],
+): {
+  text: string;
+  tone: 'success' | 'info' | 'warning' | 'error' | 'neutral';
+} {
+  switch (status) {
+    case 'CONNECTED':
+      return { text: 'MQTT Broker Live', tone: 'success' };
+    case 'CONNECTING':
+      return { text: 'MQTT Connecting', tone: 'info' };
+    case 'DISCONNECTED':
+      return { text: 'MQTT Reconnecting', tone: 'warning' };
+    case 'ERROR':
+      return { text: 'MQTT Connection Error', tone: 'error' };
+    case 'MQTT_PROVIDER_NOT_CONFIGURED':
+    default:
+      return { text: 'HTTPS REST Active', tone: 'neutral' };
+  }
+}
+
+
 export interface DeadLetterDto {
   id: string;
   deviceId: string | null;

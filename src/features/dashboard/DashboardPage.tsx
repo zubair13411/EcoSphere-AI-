@@ -32,6 +32,7 @@ import {
   markNotificationReadLocal,
   saveDashboardViewLocal,
 } from './dashboardService';
+import { ApiEcoSphereRepository, defaultApiRepository } from '../../data/api/apiRepository';
 import type { RiskAssessmentRecord } from '../../data/types';
 import { DashboardHeaderControls } from './DashboardHeaderControls';
 import { IntelligenceSummaryPanel } from './IntelligenceSummaryPanel';
@@ -119,38 +120,52 @@ export const DashboardPage: React.FC<{ routeMeta: RouteMeta }> = ({ routeMeta })
     setSearchParams('', { replace: true });
   }, [setSearchParams]);
 
+  const activeRepository = isDemoMode ? undefined : defaultApiRepository;
+
+  const invalidateLiveRepoCache = useCallback(() => {
+    if (!isDemoMode && defaultApiRepository instanceof ApiEcoSphereRepository) {
+      defaultApiRepository.invalidateCache();
+    }
+  }, [isDemoMode]);
+
   const fetchOverview = useCallback(async () => {
     const seq = requestSeqRef.current;
+    invalidateLiveRepoCache();
     setOverviewState((prev) => ({ ...prev, status: 'loading' }));
-    const res = await loadOverviewPanel({ filters, isDemoMode });
+    const res = await loadOverviewPanel({ repository: activeRepository, filters, isDemoMode });
     if (requestSeqRef.current === seq) setOverviewState(res);
-  }, [filters, isDemoMode]);
+  }, [activeRepository, filters, invalidateLiveRepoCache, isDemoMode]);
 
   const fetchTrends = useCallback(async () => {
     const seq = requestSeqRef.current;
+    invalidateLiveRepoCache();
     setTrendsState((prev) => ({ ...prev, status: 'loading' }));
-    const res = await loadTrendsPanel({ filters, isDemoMode });
+    const res = await loadTrendsPanel({ repository: activeRepository, filters, isDemoMode });
     if (requestSeqRef.current === seq) setTrendsState(res);
-  }, [filters, isDemoMode]);
+  }, [activeRepository, filters, invalidateLiveRepoCache, isDemoMode]);
 
   const fetchGeo = useCallback(async () => {
     const seq = requestSeqRef.current;
+    invalidateLiveRepoCache();
     setGeoState((prev) => ({ ...prev, status: 'loading' }));
-    const res = await loadGeographicPanel({ filters, settings, isDemoMode });
+    const res = await loadGeographicPanel({ repository: activeRepository, filters, settings, isDemoMode });
     if (requestSeqRef.current === seq) setGeoState(res);
-  }, [filters, isDemoMode, settings]);
+  }, [activeRepository, filters, invalidateLiveRepoCache, isDemoMode, settings]);
 
   const fetchRisk = useCallback(async () => {
     const seq = requestSeqRef.current;
+    invalidateLiveRepoCache();
     setRiskState((prev) => ({ ...prev, status: 'loading' }));
-    const res = await loadRiskPanel({ filters, isDemoMode });
+    const res = await loadRiskPanel({ repository: activeRepository, filters, isDemoMode });
     if (requestSeqRef.current === seq) setRiskState(res);
-  }, [filters, isDemoMode]);
+  }, [activeRepository, filters, invalidateLiveRepoCache, isDemoMode]);
 
   const fetchOps = useCallback(async () => {
     const seq = requestSeqRef.current;
+    invalidateLiveRepoCache();
     setOpsState((prev) => ({ ...prev, status: 'loading' }));
     const res = await loadOperationsPanel({
+      repository: activeRepository,
       filters,
       isDemoMode,
       roles,
@@ -160,19 +175,21 @@ export const DashboardPage: React.FC<{ routeMeta: RouteMeta }> = ({ routeMeta })
       providerCapabilities,
     });
     if (requestSeqRef.current === seq) setOpsState(res);
-  }, [filters, isDemoMode, onboarding, profile, providerCapabilities, roles, settings]);
+  }, [activeRepository, filters, invalidateLiveRepoCache, isDemoMode, onboarding, profile, providerCapabilities, roles, settings]);
 
   const fetchCoverage = useCallback(async () => {
     const seq = requestSeqRef.current;
+    invalidateLiveRepoCache();
     setCoverageState((prev) => ({ ...prev, status: 'loading' }));
     const res = await loadCoverageQualityPanel({
+      repository: activeRepository,
       filters,
       isDemoMode,
       personaKey,
       roles,
     });
     if (requestSeqRef.current === seq) setCoverageState(res);
-  }, [filters, isDemoMode, personaKey, roles]);
+  }, [activeRepository, filters, invalidateLiveRepoCache, isDemoMode, personaKey, roles]);
 
   useEffect(() => {
     const seq = ++requestSeqRef.current;
@@ -184,19 +201,20 @@ export const DashboardPage: React.FC<{ routeMeta: RouteMeta }> = ({ routeMeta })
     setCoverageState(createInitialLoadingState(initialMode));
 
     void Promise.all([
-      loadOverviewPanel({ filters, isDemoMode }).then((r) => {
+      loadOverviewPanel({ repository: activeRepository, filters, isDemoMode }).then((r) => {
         if (requestSeqRef.current === seq) setOverviewState(r);
       }),
-      loadTrendsPanel({ filters, isDemoMode }).then((r) => {
+      loadTrendsPanel({ repository: activeRepository, filters, isDemoMode }).then((r) => {
         if (requestSeqRef.current === seq) setTrendsState(r);
       }),
-      loadGeographicPanel({ filters, settings, isDemoMode }).then((r) => {
+      loadGeographicPanel({ repository: activeRepository, filters, settings, isDemoMode }).then((r) => {
         if (requestSeqRef.current === seq) setGeoState(r);
       }),
-      loadRiskPanel({ filters, isDemoMode }).then((r) => {
+      loadRiskPanel({ repository: activeRepository, filters, isDemoMode }).then((r) => {
         if (requestSeqRef.current === seq) setRiskState(r);
       }),
       loadOperationsPanel({
+        repository: activeRepository,
         filters,
         isDemoMode,
         roles,
@@ -208,6 +226,7 @@ export const DashboardPage: React.FC<{ routeMeta: RouteMeta }> = ({ routeMeta })
         if (requestSeqRef.current === seq) setOpsState(r);
       }),
       loadCoverageQualityPanel({
+        repository: activeRepository,
         filters,
         isDemoMode,
         personaKey,
@@ -217,6 +236,7 @@ export const DashboardPage: React.FC<{ routeMeta: RouteMeta }> = ({ routeMeta })
       }),
     ]);
   }, [
+    activeRepository,
     filters,
     initialMode,
     isDemoMode,

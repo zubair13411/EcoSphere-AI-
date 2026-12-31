@@ -10,6 +10,7 @@ import {
   type EnvironmentalAlertDto,
   type ExternalProviderResultDto,
   type MqttWorkerStatusDto,
+  formatMqttStatusDisplay,
   getOriginBadgeProps,
 } from './monitoringTypes';
 
@@ -145,14 +146,17 @@ export const LiveProvidersAndStreamsPanel: React.FC<LiveProvidersAndStreamsPanel
               size="sm"
               icon={wsStatus === 'open' ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
             />
-            {mqttStatus && (
-              <Badge
-                text={mqttStatus.status === 'CONNECTED' ? 'MQTT BROKER LIVE' : mqttStatus.status}
-                tone={mqttStatus.status === 'CONNECTED' ? 'success' : 'neutral'}
-                size="sm"
-                icon={<Radio className="h-3 w-3" />}
-              />
-            )}
+            {mqttStatus && (() => {
+              const display = formatMqttStatusDisplay(mqttStatus.status);
+              return (
+                <Badge
+                  text={display.text}
+                  tone={display.tone}
+                  size="sm"
+                  icon={<Radio className="h-3 w-3" />}
+                />
+              );
+            })()}
             <Button
               type="button"
               variant="secondary"
