@@ -440,7 +440,8 @@ export class NeonObjectStorageAdapter implements ObjectStorageAdapter {
     this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
   }
 
-  private objectPath(rawKey: string): string {
+  private objectPath(rawKey: string, bucketRoot = false): string {
+    if (bucketRoot) return '/' + awsEncode(this.bucketName);
     const key = sanitizeObjectKey(rawKey);
     return '/' + awsEncode(this.bucketName) + '/' + key.split('/').map(awsEncode).join('/');
   }
@@ -452,8 +453,9 @@ export class NeonObjectStorageAdapter implements ObjectStorageAdapter {
     contentType?: string;
     metadata?: Record<string, string>;
     cacheControl?: string;
+    bucketRoot?: boolean;
   }): Promise<Response> {
-    const pathname = this.objectPath(input.key);
+    const pathname = this.objectPath(input.key, input.bucketRoot);
     const now = new Date();
     const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
     const dateStamp = amzDate.slice(0, 8);
@@ -581,10 +583,10 @@ export class NeonObjectStorageAdapter implements ObjectStorageAdapter {
 
   async checkHealth(): Promise<boolean> {
     try {
-      // An authenticated HEAD for a reserved, non-existent key verifies network,
-      // branch credentials, bucket routing, and object-read authorization without writes.
-      const response = await this.signedRequest({ method: 'HEAD', key: '_ecosphere/healthcheck.txt' });
-      return response.ok || response.status === 404;
+      // S3 HeadBucket verifies the actual bucket exists and this credential can reach it.
+      // Unlike HEAD on a missing object, a 404 here fails closed for a missing bucket.
+      const response = await this.signedRequest({ method: 'HEAD', key: '', bucketRoot: true });
+      return response.ok;
     } catch {
       return false;
     }
