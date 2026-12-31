@@ -501,13 +501,21 @@ export class SqliteSnapshotPersistence {
       ]);
       if (!existing || !artifacts) return false;
       if (!existing.sha256 || existing.sha256 !== this.lastSha256) {
-        this.lastSha256 = existing.sha256 || null;
-        this.lastSizeBytes = existing.sizeBytes;
-        this.lastUploadedAt = existing.uploadedAt;
+        this.lastError = 'SQLITE_SNAPSHOT_REMOTE_DIVERGENCE: Remote snapshot checksum changed unexpectedly.';
+        return false;
       }
-      this.artifactArchiveSha256 = artifacts.sha256 || null;
+      if (!artifacts.sha256 || artifacts.sha256 !== this.artifactArchiveSha256) {
+        this.lastError = 'SQLITE_ARTIFACT_ARCHIVE_DIVERGENCE: Remote artifact archive checksum changed unexpectedly.';
+        return false;
+      }
+      this.lastSizeBytes = existing.sizeBytes;
+      this.lastUploadedAt = existing.uploadedAt;
       this.artifactArchiveSizeBytes = artifacts.sizeBytes;
-      return this.lastSha256 !== null && this.artifactArchiveSha256 !== null;
+
+      const noPendingRows = this.getPendingChangeCount() === 0;
+      const schemaMatches = this.getSchemaFingerprint() === this.lastSchemaFingerprint;
+      const artifactsMatch = this.getArtifactFingerprint() === this.lastArtifactFingerprint;
+      return Boolean(this.lastSha256 && this.artifactArchiveSha256 && noPendingRows && schemaMatches && artifactsMatch);
     } catch (error) {
       this.lastError = error instanceof Error ? error.message : String(error);
       return false;
