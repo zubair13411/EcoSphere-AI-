@@ -34,6 +34,8 @@ export interface SqliteSnapshotStatus {
   artifactArchiveSizeBytes: number;
   lastSnapshotChangeSequence: number;
   pendingChangeCount: number;
+  schemaFingerprint: string | null;
+  schemaDriftPending: boolean;
 }
 
 export interface SqliteSnapshotPersistenceOptions {
@@ -138,6 +140,7 @@ export class SqliteSnapshotPersistence {
   private artifactArchiveSha256: string | null = null;
   private artifactArchiveSizeBytes = 0;
   private lastSnapshotChangeSequence = -1;
+  private lastSchemaFingerprint: string | null = null;
   private flushTail: Promise<void> = Promise.resolve();
   private lastSha256: string | null = null;
   private lastSizeBytes = 0;
@@ -211,6 +214,12 @@ export class SqliteSnapshotPersistence {
     }
   }
 
+  private getSchemaFingerprint(): string {
+    const rows = this.db.db.prepare(
+      "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+    ).all() as Array<{ type: string; name: string; tbl_name: string; sql: string | null }>;
+    return computeSha256(Buffer.from(JSON.stringify(rows), 'utf8'));
+  }
   private getCurrentChangeSequence(): number {
     const row = this.db.db.prepare(
       'SELECT COALESCE(MAX(id), 0) AS seq FROM _ecosphere_snapshot_changes',
@@ -240,9 +249,13 @@ export class SqliteSnapshotPersistence {
       this.lastUploadedAt = existing.uploadedAt;
       const sequenceValue = existing.metadata.snapshotchangeseq ?? existing.metadata.snapshotChangeSeq ?? '-1';
       this.lastSnapshotChangeSequence = Number.isFinite(Number(sequenceValue)) ? Number(sequenceValue) : -1;
+      this.lastSchemaFingerprint = existing.metadata.snapshotschemafingerprint ?? null;
       this.lastError = null;
       await this.restoreArtifactArchive();
-      if (this.getCurrentChangeSequence() > this.lastSnapshotChangeSequence) {
+      if (
+        this.getCurrentChangeSequence() > this.lastSnapshotChangeSequence ||
+        this.getSchemaFingerprint() !== this.lastSchemaFingerprint
+      ) {
         await this.flush();
       }
       return;
@@ -354,7 +367,13 @@ export class SqliteSnapshotPersistence {
 
     this.installMutationTriggers();
     const snapshotChangeSequence = this.getCurrentChangeSequence();
-    if (snapshotChangeSequence <= this.lastSnapshotChangeSequence && this.lastSha256 && this.artifactArchiveSha256) {
+    const schemaFingerprint = this.getSchemaFingerprint();
+    if (
+      snapshotChangeSequence <= this.lastSnapshotChangeSequence &&
+      schemaFingerprint === this.lastSchemaFingerprint &&
+      this.lastSha256 &&
+      this.artifactArchiveSha256
+    ) {
       return this.getStatus();
     }
 
@@ -374,6 +393,7 @@ export class SqliteSnapshotPersistence {
           sha256: artifactArchive.sha256,
           sizeBytes: String(artifactArchive.sizeBytes),
           snapshotchangeseq: String(snapshotChangeSequence),
+          snapshotschemafingerprint: schemaFingerprint,
         },
       });
       if (artifactObject.sha256 !== artifactArchive.sha256 || artifactObject.sizeBytes !== artifactArchive.sizeBytes) {
@@ -418,6 +438,7 @@ export class SqliteSnapshotPersistence {
       this.lastSizeBytes = bytes.byteLength;
       this.lastUploadedAt = stored.uploadedAt;
       this.lastSnapshotChangeSequence = snapshotChangeSequence;
+      this.lastSchemaFingerprint = schemaFingerprint;
       this.lastError = null;
       this.flushCount += 1;
       return this.getStatus();
@@ -469,6 +490,8 @@ export class SqliteSnapshotPersistence {
       artifactArchiveSizeBytes: this.artifactArchiveSizeBytes,
       lastSnapshotChangeSequence: this.lastSnapshotChangeSequence,
       pendingChangeCount: this.getPendingChangeCount(),
+      schemaFingerprint: this.lastSchemaFingerprint,
+      schemaDriftPending: this.getSchemaFingerprint() !== this.lastSchemaFingerprint,
     };
   }
 }
