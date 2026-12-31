@@ -32,6 +32,8 @@ export interface SqliteSnapshotStatus {
   artifactArchiveAvailable: boolean;
   artifactArchiveSha256: string | null;
   artifactArchiveSizeBytes: number;
+  lastSnapshotChangeSequence: number;
+  pendingChangeCount: number;
 }
 
 export interface SqliteSnapshotPersistenceOptions {
@@ -135,6 +137,7 @@ export class SqliteSnapshotPersistence {
   private readonly artifactDirectories: Array<{ name: string; directory: string }>;
   private artifactArchiveSha256: string | null = null;
   private artifactArchiveSizeBytes = 0;
+  private lastSnapshotChangeSequence = -1;
   private flushTail: Promise<void> = Promise.resolve();
   private lastSha256: string | null = null;
   private lastSizeBytes = 0;
@@ -174,7 +177,56 @@ export class SqliteSnapshotPersistence {
     }
   }
 
+  private installMutationTriggers(): void {
+    this.db.db.exec(`
+      CREATE TABLE IF NOT EXISTS _ecosphere_snapshot_changes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        table_name TEXT NOT NULL,
+        operation TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )
+    `);
+
+    const rows = this.db.db.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name <> '_ecosphere_snapshot_changes' ORDER BY name",
+    ).all() as Array<{ name: string }>;
+
+    for (const row of rows) {
+      const tableName = row.name;
+      const safeName = tableName.replace(/[^a-zA-Z0-9_]/g, '_');
+      const suffix = crypto.createHash('sha256').update(tableName).digest('hex').slice(0, 12);
+      const literalName = tableName.replace(/'/g, "''");
+      const quotedName = `"${tableName.replace(/"/g, '""')}"`;
+      for (const [operation, event] of [['insert', 'INSERT'], ['update', 'UPDATE'], ['delete', 'DELETE']] as const) {
+        const triggerName = `__ecosphere_snapshot_${safeName}_${suffix}_${operation}`;
+        this.db.db.exec(`
+          CREATE TRIGGER IF NOT EXISTS "${triggerName}"
+          AFTER ${event} ON ${quotedName}
+          BEGIN
+            INSERT INTO _ecosphere_snapshot_changes (table_name, operation)
+            VALUES ('${literalName}', '${event}');
+          END
+        `);
+      }
+    }
+  }
+
+  private getCurrentChangeSequence(): number {
+    const row = this.db.db.prepare(
+      'SELECT COALESCE(MAX(id), 0) AS seq FROM _ecosphere_snapshot_changes',
+    ).get() as { seq: number | string };
+    return Number(row.seq ?? 0);
+  }
+
+  private getPendingChangeCount(): number {
+    const row = this.db.db.prepare(
+      'SELECT COUNT(*) AS n FROM _ecosphere_snapshot_changes WHERE id > ?',
+    ).get(this.lastSnapshotChangeSequence) as { n: number | string };
+    return Number(row.n ?? 0);
+  }
+
   async initialize(): Promise<void> {
+    this.installMutationTriggers();
     const [existing, existingArtifacts] = await Promise.all([
       this.storage.headObject(this.objectKey),
       this.storage.headObject(this.artifactArchiveKey),
@@ -186,8 +238,13 @@ export class SqliteSnapshotPersistence {
       this.lastSha256 = existing.sha256 || null;
       this.lastSizeBytes = existing.sizeBytes;
       this.lastUploadedAt = existing.uploadedAt;
+      const sequenceValue = existing.metadata.snapshotchangeseq ?? existing.metadata.snapshotChangeSeq ?? '-1';
+      this.lastSnapshotChangeSequence = Number.isFinite(Number(sequenceValue)) ? Number(sequenceValue) : -1;
       this.lastError = null;
       await this.restoreArtifactArchive();
+      if (this.getCurrentChangeSequence() > this.lastSnapshotChangeSequence) {
+        await this.flush();
+      }
       return;
     }
     // Recovery from a partial first snapshot: preserve the archive if its upload
@@ -295,6 +352,12 @@ export class SqliteSnapshotPersistence {
       throw new Error('SQLITE_SNAPSHOT_UNAVAILABLE: In-memory databases cannot be snapshotted for durable production use.');
     }
 
+    this.installMutationTriggers();
+    const snapshotChangeSequence = this.getCurrentChangeSequence();
+    if (snapshotChangeSequence <= this.lastSnapshotChangeSequence && this.lastSha256 && this.artifactArchiveSha256) {
+      return this.getStatus();
+    }
+
     const backupPath = path.join(os.tmpdir(), `ecosphere-snapshot-${crypto.randomUUID()}.sqlite`);
     const artifactArchivePath = path.join(os.tmpdir(), `ecosphere-artifacts-${crypto.randomUUID()}.tar.gz`);
     try {
@@ -310,6 +373,7 @@ export class SqliteSnapshotPersistence {
           source: 'ecosphere-backend-artifacts',
           sha256: artifactArchive.sha256,
           sizeBytes: String(artifactArchive.sizeBytes),
+          snapshotchangeseq: String(snapshotChangeSequence),
         },
       });
       if (artifactObject.sha256 !== artifactArchive.sha256 || artifactObject.sizeBytes !== artifactArchive.sizeBytes) {
@@ -343,6 +407,7 @@ export class SqliteSnapshotPersistence {
           sha256,
           sizeBytes: String(bytes.byteLength),
           createdAt: new Date().toISOString(),
+          snapshotchangeseq: String(snapshotChangeSequence),
         },
       });
       if (stored.sha256 !== sha256 || stored.sizeBytes !== bytes.byteLength) {
@@ -352,6 +417,7 @@ export class SqliteSnapshotPersistence {
       this.lastSha256 = sha256;
       this.lastSizeBytes = bytes.byteLength;
       this.lastUploadedAt = stored.uploadedAt;
+      this.lastSnapshotChangeSequence = snapshotChangeSequence;
       this.lastError = null;
       this.flushCount += 1;
       return this.getStatus();
@@ -401,6 +467,8 @@ export class SqliteSnapshotPersistence {
       artifactArchiveAvailable: Boolean(this.artifactArchiveSha256),
       artifactArchiveSha256: this.artifactArchiveSha256,
       artifactArchiveSizeBytes: this.artifactArchiveSizeBytes,
+      lastSnapshotChangeSequence: this.lastSnapshotChangeSequence,
+      pendingChangeCount: this.getPendingChangeCount(),
     };
   }
 }
