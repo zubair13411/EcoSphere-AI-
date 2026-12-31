@@ -45,10 +45,14 @@ spec:
               value: "https://ecosphereaii.netlify.app"
             - name: STORAGE_BACKEND
               value: "gcs"
+            - name: REQUIRE_GCS_IN_PRODUCTION
+              value: "true"
             - name: GCS_BUCKET_NAME
               value: "REPLACE_GCS_BUCKET_NAME"
             - name: POSTGRES_DRIVER
               value: "pg"
+            - name: REQUIRE_POSTGRES_IN_PRODUCTION
+              value: "true"
             - name: PG_POOL_MAX
               value: "10"
             - name: PYTHON_EXECUTABLE
@@ -58,21 +62,22 @@ spec:
                 secretKeyRef:
                   name: ecosphere-database-url
                   key: latest
-            - name: OPENAQ_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: ecosphere-openaq-api-key
-                  key: latest
-            - name: COPERNICUS_CLIENT_ID
-              valueFrom:
-                secretKeyRef:
-                  name: ecosphere-copernicus-client-id
-                  key: latest
-            - name: COPERNICUS_CLIENT_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: ecosphere-copernicus-client-secret
-                  key: latest
+            # Optional external provider secrets — uncomment once created in Secret Manager:
+            # - name: OPENAQ_API_KEY
+            #   valueFrom:
+            #     secretKeyRef:
+            #       name: ecosphere-openaq-api-key
+            #       key: latest
+            # - name: COPERNICUS_CLIENT_ID
+            #   valueFrom:
+            #     secretKeyRef:
+            #       name: ecosphere-copernicus-client-id
+            #       key: latest
+            # - name: COPERNICUS_CLIENT_SECRET
+            #   valueFrom:
+            #     secretKeyRef:
+            #       name: ecosphere-copernicus-client-secret
+            #       key: latest
           startupProbe:
             httpGet:
               path: /api/v1/health/live

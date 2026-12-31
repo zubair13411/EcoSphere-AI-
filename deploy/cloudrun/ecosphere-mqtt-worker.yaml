@@ -25,8 +25,8 @@ spec:
       containers:
         - name: ecosphere-mqtt-worker
           image: asia-southeast1-docker.pkg.dev/REPLACE_PROJECT_ID/ecosphere/ecosphere-backend:REPLACE_IMAGE_TAG
-          command: ["npx"]
-          args: ["tsx", "src/server/mqttWorkerMain.ts"]
+          command: ["./node_modules/.bin/tsx"]
+          args: ["src/server/mqttWorkerMain.ts"]
           ports:
             - name: http1
               containerPort: 8080

@@ -32,15 +32,8 @@ jobs:
         with:
           bun-version: latest
 
-      - name: Install dependencies (lockfile-aware)
-        run: |
-          if [ -f bun.lock ] || [ -f bun.lockb ]; then
-            bun install --frozen-lockfile || bun install
-          elif [ -f package-lock.json ]; then
-            npm ci
-          else
-            npm install
-          fi
+      - name: Install dependencies (reproducible frozen lockfile)
+        run: bun install --frozen-lockfile
 
       - name: TypeScript type check
         run: npm run lint
@@ -87,20 +80,25 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
-      - name: Install dependencies
-        run: npm install --no-audit --no-fund
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Install dependencies (reproducible frozen lockfile)
+        run: bun install --frozen-lockfile
       - name: Apply & verify PostgreSQL migrations twice (idempotency)
         run: |
           npx tsx -e "
             import { ProductionPgDatabase } from './src/server/postgres/pgDatabase';
-            const pg = new ProductionPgDatabase();
-            const first = await pg.runMigrations();
-            const second = await pg.runMigrations();
-            const tables = await pg.listTables();
-            console.log({ first: first.length, secondAllSkipped: second.every(m => !m.appliedNow), tables: tables.length });
-            if (tables.length < 146) throw new Error('Expected >=146 tables, got ' + tables.length);
-            if (!second.every(m => !m.appliedNow)) throw new Error('Second migration run was not idempotent');
-            await pg.close();
+            (async () => {
+              const pg = new ProductionPgDatabase();
+              const first = await pg.runMigrations();
+              const second = await pg.runMigrations();
+              const tables = await pg.listTables();
+              console.log({ first: first.length, secondAllSkipped: second.every(m => !m.appliedNow), tables: tables.length });
+              if (tables.length < 146) throw new Error('Expected >=146 tables, got ' + tables.length);
+              if (!second.every(m => !m.appliedNow)) throw new Error('Second migration run was not idempotent');
+              await pg.close();
+            })().catch((err) => { console.error(err); process.exit(1); });
           "
 
   verify-container:

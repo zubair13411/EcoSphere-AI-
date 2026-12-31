@@ -108,10 +108,16 @@ async function bootstrap() {
   app.get('/api/v1/health/ready', async (_req, res) => {
     const sqliteHealth = db.checkHealth();
     const pgHealth = pg ? await pg.healthCheck() : null;
-    const storageConfigured =
-      storageBackend === 'local' ||
-      (storageBackend === 'gcs' && Boolean(process.env.GCS_BUCKET_NAME?.trim()));
-    const ready = Boolean(sqliteHealth.ok) && (!pgHealth || pgHealth.ok) && storageConfigured;
+    const requirePg = (process.env.REQUIRE_POSTGRES_IN_PRODUCTION ?? 'false').trim().toLowerCase() === 'true';
+    const requireGcs = (process.env.REQUIRE_GCS_IN_PRODUCTION ?? 'false').trim().toLowerCase() === 'true';
+    const gcsBucketConfigured = Boolean(
+      process.env.GCS_BUCKET_NAME?.trim() && !process.env.GCS_BUCKET_NAME.trim().startsWith('MY_'),
+    );
+    const pgReady = requirePg ? Boolean(pgHealth?.ok && pgHealth.migrationCount > 0) : !pgHealth || pgHealth.ok;
+    const storageConfigured = requireGcs
+      ? storageBackend === 'gcs' && gcsBucketConfigured
+      : storageBackend === 'local' || (storageBackend === 'gcs' && gcsBucketConfigured);
+    const ready = Boolean(sqliteHealth.ok) && pgReady && storageConfigured;
 
     res.status(ready ? 200 : 503).json({
       ok: ready,
@@ -125,15 +131,20 @@ async function bootstrap() {
       postgres: pgHealth
         ? {
             ok: pgHealth.ok,
+            required: requirePg,
             driver: pgHealth.driver,
             tableCount: pgHealth.tableCount,
             migrationCount: pgHealth.migrationCount,
             latencyMs: pgHealth.latencyMs,
           }
-        : { configured: false },
+        : { configured: false, required: requirePg },
       storage: {
         backend: storageBackend,
+        requiredGcs: requireGcs,
         configured: storageConfigured,
+        ...(isProd && storageBackend === 'local'
+          ? { warning: 'ephemeral_local_storage_in_production' }
+          : {}),
       },
       mqtt: mqttWorker.getStatus(),
     });

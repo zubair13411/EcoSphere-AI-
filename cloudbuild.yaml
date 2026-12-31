@@ -126,6 +126,8 @@ steps:
           src/server/collaboration/collaborationPolicies.test.ts \
           src/server/phase95.test.ts \
           src/server/mqttSecurity.test.ts \
+          src/server/postgres/postgres.test.ts \
+          src/server/storage/objectStorage.test.ts \
           src/services/apiClient.test.ts
 
   # 7. Verify production Express startup, PORT=3000 binding, /api/v1/health, and SIGTERM shutdown
@@ -145,8 +147,8 @@ steps:
           ${_IMAGE_NAME}
         trap 'docker rm -f ecosphere-cb-health >/dev/null 2>&1 || true' EXIT
         for i in $$(seq 1 30); do
-          if docker exec ecosphere-cb-health node -e "fetch('http://127.0.0.1:3000/api/v1/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"; then
-            echo "Health check passed on attempt $${i}"
+          if docker exec ecosphere-cb-health node -e "Promise.all([fetch('http://127.0.0.1:3000/api/v1/health/live'), fetch('http://127.0.0.1:3000/api/v1/health/ready'), fetch('http://127.0.0.1:3000/api/v1/health')]).then(rs=>process.exit(rs.every(r=>r.ok)?0:1)).catch(()=>process.exit(1))"; then
+            echo "Health, live & ready checks passed on attempt $${i}"
             break
           fi
           sleep 1
