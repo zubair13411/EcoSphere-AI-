@@ -33,6 +33,7 @@ import {
 } from './authMiddleware';
 import type { BackendDatabase, EvidenceBlobMetaRecord } from './db';
 import { PostgresCoreRepository } from './postgres/coreRepository';
+import { resolveObjectStorageAdapter, type ObjectStorageAdapter } from './storage/objectStorage';
 import type { TelemetryIngestionWorker } from './mqttWorker';
 import { buildOpenApiSpec } from './openapi';
 import {
@@ -87,6 +88,7 @@ export interface ApiRouterDeps {
   onAlertBroadcast?: (alert: EnvironmentalAlertRecord) => void;
   pgDb?: CollaborationPgDatabase;
   pgCore?: PostgresCoreRepository;
+  objectStorage?: ObjectStorageAdapter;
   blueprintExportsDir?: string;
   isDemoSandbox?: boolean;
 }
@@ -110,6 +112,7 @@ function isValidEntityId(raw: string): boolean {
 export function createApiV1Router(deps: ApiRouterDeps): Router {
   const router = express.Router();
   const { db, mqttWorker } = deps;
+  const objectStorage = deps.objectStorage ?? resolveObjectStorageAdapter({ backend: 'local', localRootDir: db.evidenceDir });
   const ledgerService = new LedgerService(db);
 
   const auth = createAuthMiddleware({
@@ -904,11 +907,13 @@ export function createApiV1Router(deps: ApiRouterDeps): Router {
           mimeType: validation.canonicalMimeType,
         });
 
-        fs.mkdirSync(db.evidenceDir, { recursive: true });
-        const origRel = `orig_${safeStorageName}`;
-        const pubRel = `pub_${safeStorageName}`;
-        fs.writeFileSync(path.join(db.evidenceDir, origRel), rawBytes);
-        fs.writeFileSync(path.join(db.evidenceDir, pubRel), sanitized.publicBytes);
+        const origRel = `evidence/${p.uid}/${reportId}/orig_${safeStorageName}`;
+        const pubRel = `evidence/${p.uid}/${reportId}/pub_${safeStorageName}`;
+        let originalStored = false;
+        let publicStored = false;
+        let evidenceMetadataStored = false;
+        let originalManifestStored = false;
+        let publicManifestStored = false;
 
         const nowIso = new Date().toISOString();
         const meta: EvidenceBlobMetaRecord = {
@@ -926,7 +931,109 @@ export function createApiV1Router(deps: ApiRouterDeps): Router {
           createdAt: nowIso,
         };
 
-        db.saveEvidenceMetadata(meta);
+        let originalInfo;
+        let publicInfo;
+        try {
+          originalInfo = await objectStorage.putObject({
+            key: origRel,
+            body: Buffer.from(rawBytes),
+            contentType: validation.canonicalMimeType,
+            privacyClass: 'private',
+            metadata: { reportId, evidenceId, ownerUid: p.uid, variant: 'original', sha256 },
+          });
+          originalStored = true;
+
+          publicInfo = await objectStorage.putObject({
+            key: pubRel,
+            body: Buffer.from(sanitized.publicBytes),
+            contentType: sanitized.publicMimeType,
+            privacyClass: 'public_derivative',
+            metadata: {
+              reportId,
+              evidenceId,
+              ownerUid: p.uid,
+              variant: 'public_derivative',
+              sha256: await computeSha256Hex(sanitized.publicBytes),
+              exifStripped: String(sanitized.exifStripped),
+            },
+          });
+          publicStored = true;
+
+          if (deps.pgCore) {
+            await deps.pgCore.recordStorageObject({
+              id: `${evidenceId}-original`,
+              backend: originalInfo.backend,
+              bucketName: originalInfo.bucketName,
+              objectKey: originalInfo.objectKey,
+              privacyClass: originalInfo.privacyClass,
+              contentType: originalInfo.contentType,
+              sizeBytes: originalInfo.sizeBytes,
+              sha256: originalInfo.sha256,
+              entityType: 'evidence',
+              entityId: evidenceId,
+              ownerUid: p.uid,
+              metadata: { reportId, variant: 'original' },
+            });
+            originalManifestStored = true;
+            await deps.pgCore.recordStorageObject({
+              id: `${evidenceId}-public`,
+              backend: publicInfo.backend,
+              bucketName: publicInfo.bucketName,
+              objectKey: publicInfo.objectKey,
+              privacyClass: publicInfo.privacyClass,
+              contentType: publicInfo.contentType,
+              sizeBytes: publicInfo.sizeBytes,
+              sha256: publicInfo.sha256,
+              entityType: 'evidence',
+              entityId: evidenceId,
+              ownerUid: p.uid,
+              metadata: { reportId, variant: 'public_derivative', exifStripped: sanitized.exifStripped },
+            });
+            publicManifestStored = true;
+            await deps.pgCore.saveEvidenceMetadata(meta);
+            evidenceMetadataStored = true;
+          }
+
+          db.saveEvidenceMetadata(meta);
+          db.appendAuditEvent({
+            id: `aud-${crypto.randomUUID().slice(0, 10)}`,
+            actorUid: p.uid,
+            actorDisplay: p.displayName,
+            action: 'EVIDENCE_UPLOADED',
+            targetType: 'evidence',
+            targetId: evidenceId,
+            reason: `Stored ${validation.canonicalMimeType} (${rawBytes.byteLength} bytes, exifStripped=${sanitized.exifStripped})`,
+            metadata: { reportId, sha256, backend: originalInfo.backend },
+            createdAt: nowIso,
+          });
+          if (deps.pgCore) {
+            await deps.pgCore.appendAuditEvent({
+              id: `aud-${crypto.randomUUID().slice(0, 10)}`,
+              actorUid: p.uid,
+              actorDisplay: p.displayName,
+              action: 'EVIDENCE_UPLOADED',
+              targetType: 'evidence',
+              targetId: evidenceId,
+              reason: `Stored ${validation.canonicalMimeType} (${rawBytes.byteLength} bytes, exifStripped=${sanitized.exifStripped})`,
+              metadata: { reportId, sha256, backend: originalInfo.backend },
+              createdAt: nowIso,
+            });
+          }
+        } catch (storageError) {
+          if (evidenceMetadataStored && deps.pgCore) {
+            await deps.pgCore.deleteEvidenceMetadata(evidenceId).catch(() => {});
+          }
+          if (originalManifestStored && deps.pgCore) {
+            await deps.pgCore.deleteStorageObject(originalInfo!.backend, origRel).catch(() => {});
+          }
+          if (publicManifestStored && deps.pgCore) {
+            await deps.pgCore.deleteStorageObject(publicInfo!.backend, pubRel).catch(() => {});
+          }
+          if (publicStored) await objectStorage.deleteObject(pubRel).catch(() => false);
+          if (originalStored) await objectStorage.deleteObject(origRel).catch(() => false);
+          db.deleteEvidenceMetadata(evidenceId);
+          throw storageError;
+        }
         db.appendAuditEvent({
           id: `aud-${crypto.randomUUID().slice(0, 10)}`,
           actorUid: p.uid,
@@ -987,8 +1094,16 @@ export function createApiV1Router(deps: ApiRouterDeps): Router {
     },
   );
 
-  router.get('/evidence/:id', auth.authenticate, (req: Request, res: Response) => {
-    const meta = db.getEvidenceMetadata(req.params.id);
+  router.get('/evidence/:id', auth.authenticate, async (req: Request, res: Response) => {
+    let meta = db.getEvidenceMetadata(req.params.id);
+    if (!meta && deps.pgCore) {
+      try {
+        meta = await deps.pgCore.getEvidenceMetadata(req.params.id);
+      } catch {
+        res.status(503).json({ ok: false, error: { code: 'POSTGRES_READ_FAILED', message: 'Evidence metadata is temporarily unavailable.' } });
+        return;
+      }
+    }
     if (!meta) {
       res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Evidence metadata not found.' } });
       return;
@@ -1009,24 +1124,37 @@ export function createApiV1Router(deps: ApiRouterDeps): Router {
       return;
     }
 
-    const relPath = variant === 'original' ? meta.originalPath : meta.publicPath || meta.originalPath;
-    const baseDir = path.resolve(db.evidenceDir);
-    const absPath = path.resolve(baseDir, path.basename(relPath));
-    if (!absPath.startsWith(`${baseDir}${path.sep}`)) {
-      res.status(403).json({ ok: false, error: { code: 'FORBIDDEN_PATH', message: 'Invalid evidence path.' } });
-      return;
-    }
-    if (!fs.existsSync(absPath)) {
-      res.status(404).json({ ok: false, error: { code: 'BLOB_MISSING', message: 'Evidence object missing on disk.' } });
-      return;
-    }
-
+    const objectKey = variant === 'original' ? meta.originalPath : meta.publicPath || meta.originalPath;
     const safeDispName = meta.safeStorageName.replace(/["\\\r\n]/g, '');
-    res.setHeader('Content-Type', meta.mimeType);
-    res.setHeader('Content-Disposition', `inline; filename="${safeDispName}"`);
-    res.setHeader('Cache-Control', variant === 'original' ? 'private, no-store' : 'private, max-age=300');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.sendFile(absPath);
+    try {
+      const [bytes, objectInfo] = await Promise.all([
+        objectStorage.getObject(objectKey),
+        objectStorage.headObject(objectKey),
+      ]);
+      if (!objectInfo) {
+        res.status(404).json({ ok: false, error: { code: 'BLOB_MISSING', message: 'Evidence object is missing from durable storage.' } });
+        return;
+      }
+      const verifiedSha256 = await computeSha256Hex(bytes);
+      if (objectInfo.sha256 && verifiedSha256 !== objectInfo.sha256) {
+        res.status(500).json({ ok: false, error: { code: 'EVIDENCE_INTEGRITY_FAILED', message: 'Stored evidence failed its SHA-256 integrity check.' } });
+        return;
+      }
+
+      res.setHeader('Content-Type', objectInfo.contentType || meta.mimeType);
+      res.setHeader('Content-Length', String(bytes.byteLength));
+      res.setHeader('Content-Disposition', `inline; filename="${safeDispName}"`);
+      res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.send(bytes);
+    } catch (storageError) {
+      const message = storageError instanceof Error ? storageError.message : '';
+      if (message.includes('OBJECT_NOT_FOUND')) {
+        res.status(404).json({ ok: false, error: { code: 'BLOB_MISSING', message: 'Evidence object is missing from durable storage.' } });
+        return;
+      }
+      res.status(503).json({ ok: false, error: { code: 'OBJECT_STORAGE_UNAVAILABLE', message: 'Evidence storage is temporarily unavailable.' } });
+    }
   });
 
   // --------------------------------------------------------------------------
