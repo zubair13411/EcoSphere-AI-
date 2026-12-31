@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
 import express from 'express';
 import { createServer } from 'node:http';
 import { BackendDatabase } from './db';
@@ -34,7 +35,8 @@ test('SQLite snapshot is uploaded, verified, restored, and preserves all existin
       maxSnapshotBytes: 10 * 1024 * 1024,
     });
 
-    const first = await persistence.initialize();
+    await persistence.initialize();
+    const first = persistence.getStatus();
     assert.equal(first.available, true);
     assert.equal(first.flushCount, 1);
     assert.equal(first.backend, 'local');
