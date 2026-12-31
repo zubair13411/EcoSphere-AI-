@@ -32,7 +32,7 @@ EcoSphere AI is an integrated environmental decision-support platform featuring 
 | **F14** | Science & Research Knowledge Base | `src/features/research/` | E2E_VERIFIED | Environmental research paper registry, citation formatting, evidence linking |
 | **F15** | AI Assistant & Environmental Copilot | `src/server/science/` | CONFIGURATION_REQUIRED | Gemini API integration for natural language environmental querying |
 | **F16** | Public Dashboard & Community Impact | `src/features/public/` | E2E_VERIFIED | Public metrics, community leaderboard, aggregate impact summaries |
-| **F17** | Recommendations & Best Practices Engine | `src/features/recommendations/` | E2E_VERIFIED | Rule-based ecological recommendations tailored by sector and region |
-| **F18** | Multi-Comparison Matrix | `src/features/comparison/` | E2E_VERIFIED | Side-by-side scenario comparison, cost-benefit analysis, multi-criteria ranking |
+| **F17** | Recommendations & Best Practices Engine | `src/features/recommendations/`, `src/server/recommendations/` | E2E_VERIFIED (SQLite-backed; production persistence pending) | Authenticated generation, safety rules, detail, status, feedback; `recommendations.test.ts` verifies repository and API integration. |
+| **F18** | Multi-Comparison Matrix | `src/features/comparison/`, `src/server/comparison/` | E2E_VERIFIED (SQLite-backed; production persistence pending) | Comparability, hard disqualifiers, QA/unit-harmonised datasets, CSV export, restart, F07/F08 handoff and security checks. |
 | **F19** | Collaboration & Multi-Tenant Workspaces | `src/server/collaboration/` | E2E_VERIFIED | PGlite-backed PostgreSQL relational storage, organization hierarchies, project task boards |
 | **F20** | Deployment Blueprint & Replication Generator | `src/features/blueprints/`, `src/server/blueprints/` | E2E_VERIFIED | GeoPandas spatial analysis, Jinja2 template rendering, ReportLab PDF generation, cross-site replication |
