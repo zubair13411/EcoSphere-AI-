@@ -546,7 +546,7 @@ export class CollaborationPgDatabase implements PgExecutor {
     }
 
     const requiredTables = F19_SCHEMA_STATEMENTS
-      .map((statement) => statement.match(/CREATE TABLE IF NOT EXISTS\\s+([a-zA-Z0-9_]+)/i)?.[1])
+      .map((statement) => statement.match(/CREATE TABLE IF NOT EXISTS\s+([a-zA-Z0-9_]+)/i)?.[1])
       .filter((name): name is string => Boolean(name));
     const tableCheck = await this.rawQuery<{ table_count: string | number }>(
       `SELECT COUNT(*)::int AS table_count
