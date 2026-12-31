@@ -6,6 +6,7 @@ import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import { BackendDatabase } from './src/server/db';
 import { TelemetryIngestionWorker } from './src/server/mqttWorker';
+import { PostgresCoreRepository } from './src/server/postgres/coreRepository';
 import { ProductionPgDatabase, resolvePostgresConnectionString } from './src/server/postgres/pgDatabase';
 import {
   InProcessRealtimeEventBus,
@@ -64,6 +65,7 @@ async function bootstrap() {
   const pgConnStr = resolvePostgresConnectionString();
 
   let pg: ProductionPgDatabase | null = null;
+  let pgCore: PostgresCoreRepository | null = null;
   let eventBus: RealtimeEventBus = new InProcessRealtimeEventBus();
   if (pgConnStr) {
     pg = new ProductionPgDatabase({ connectionString: pgConnStr });
@@ -83,6 +85,7 @@ async function bootstrap() {
       }
     }
 
+    pgCore = new PostgresCoreRepository(pg);
     eventBus = new PostgresRealtimeEventBus(pg);
   }
   await eventBus.start();
@@ -92,6 +95,18 @@ async function bootstrap() {
   const mqttWorker = new TelemetryIngestionWorker(
     db,
     (measurement: StoredMeasurementRecord, alerts: EnvironmentalAlertRecord[]) => {
+      if (pgCore) {
+        void pgCore.ingestMeasurementTransactional(measurement, alerts).catch((error: unknown) => {
+          console.error(
+            JSON.stringify({
+              event: 'postgres_telemetry_persist_failed',
+              deviceId: measurement.deviceId,
+              message: error instanceof Error ? error.message : 'Unknown PostgreSQL persistence error',
+            }),
+          );
+        });
+        return;
+      }
       void eventBus.publish({
         eventType: 'telemetry:ingested',
         deviceId: measurement.deviceId,
@@ -170,6 +185,7 @@ async function bootstrap() {
     createApiV1Router({
       db,
       mqttWorker,
+      pgCore: pgCore ?? undefined,
       onTelemetryBroadcast: (measurement, alerts) => {
         if (eventBus.mode === 'postgres_outbox') {
           void eventBus.publish({
