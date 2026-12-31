@@ -234,7 +234,7 @@ test('NeonObjectStorageAdapter signs path-style S3 requests and round-trips priv
       const entry = store.get(key);
       if (method === 'GET') {
         return entry
-          ? new Response(entry.bytes, { status: 200 })
+          ? new Response(new Uint8Array(entry.bytes), { status: 200 })
           : new Response('Not Found', { status: 404 });
       }
       if (method === 'HEAD') {
