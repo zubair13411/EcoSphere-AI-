@@ -16,6 +16,7 @@ import {
   Select,
 } from '../../components/ui';
 import { apiRequest } from '../../services/apiClient';
+import { formatSafeUtcIso } from '../../components/ErrorBoundary';
 import {
   type EnvironmentalDeviceDto,
   type FleetSummaryCountsDto,
@@ -409,7 +410,7 @@ export const SensorsRegistryPage: React.FC<{ routeMeta: RouteMeta }> = ({ routeM
                             </td>
                             <td className="py-3 pr-3 font-mono text-[11px] text-[var(--color-text-muted)] whitespace-nowrap">
                               {device.lastCommunicationAt
-                                ? new Date(device.lastCommunicationAt).toISOString().replace('T', ' ').slice(0, 19)
+                                ? formatSafeUtcIso(device.lastCommunicationAt, 19)
                                 : 'No message received yet.'}
                             </td>
                             <td className="py-3 pr-3 text-[var(--color-text-secondary)] whitespace-nowrap">
@@ -470,7 +471,7 @@ export const SensorsRegistryPage: React.FC<{ routeMeta: RouteMeta }> = ({ routeM
                         <div className="text-xs text-[var(--color-text-muted)]">
                           Last seen:{' '}
                           {device.lastCommunicationAt
-                            ? new Date(device.lastCommunicationAt).toISOString().replace('T', ' ').slice(0, 19)
+                            ? formatSafeUtcIso(device.lastCommunicationAt, 19)
                             : 'No message received yet.'}
                         </div>
                       </Link>

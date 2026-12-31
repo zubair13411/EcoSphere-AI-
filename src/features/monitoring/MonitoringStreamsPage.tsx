@@ -4,6 +4,7 @@ import { RefreshCw } from 'lucide-react';
 import type { RouteMeta } from '../../app/routeCatalog';
 import { AppShell } from '../../components/layout';
 import { Badge, Button, EmptyState, Panel } from '../../components/ui';
+import { formatSafeUtcIso } from '../../components/ErrorBoundary';
 import { apiRequest } from '../../services/apiClient';
 import { LiveProvidersAndStreamsPanel } from './LiveProvidersAndStreamsPanel';
 import {
@@ -144,7 +145,7 @@ export const MonitoringStreamsPage: React.FC<{
                               </div>
                             </td>
                             <td className="py-2 text-[var(--color-text-muted)] whitespace-nowrap">
-                              {new Date(m.measuredAt).toISOString().replace('T', ' ').slice(0, 19)}
+                              {formatSafeUtcIso(m.measuredAt, 19)}
                             </td>
                           </tr>
                         );

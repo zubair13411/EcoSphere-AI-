@@ -4,6 +4,7 @@ import { Activity, Check, Radio, RefreshCw, Wifi, WifiOff } from 'lucide-react';
 import { useAuth } from '../../app/authContext';
 import { hasAnyRole } from '../../app/roles';
 import { Alert, Badge, Button, EmptyState, Panel, useToast } from '../../components/ui';
+import { formatSafeUtcIso } from '../../components/ErrorBoundary';
 import { apiRequest, createTelemetryWebSocket, type TelemetryWsStatus } from '../../services/apiClient';
 import {
   type EnvironmentalAlertDto,
@@ -241,7 +242,7 @@ export const LiveProvidersAndStreamsPanel: React.FC<LiveProvidersAndStreamsPanel
                                   </div>
                                 </td>
                                 <td className="py-2 text-[var(--color-text-muted)] whitespace-nowrap">
-                                  {new Date(r.observedAt).toISOString().replace('T', ' ').slice(0, 16)}
+                                  {formatSafeUtcIso(r.observedAt, 16)}
                                 </td>
                               </tr>
                             );

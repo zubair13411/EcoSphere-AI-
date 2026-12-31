@@ -78,10 +78,19 @@ export async function demoAwareFetch(
     urlString === '/api/v1' ||
     urlString.includes('/api/v1/');
 
+  const resolvedInit: RequestInit =
+    input instanceof Request
+      ? {
+          method: init?.method ?? input.method,
+          headers: init?.headers ?? input.headers,
+          body: init?.body,
+        }
+      : (init ?? {});
+
   // If deployed to a static host without a Node backend (e.g. Netlify, Vercel, GitHub Pages)
   if (isApiV1 && isStandaloneHost()) {
     try {
-      return await handleClientStandaloneRequest(urlString, init);
+      return await handleClientStandaloneRequest(urlString, resolvedInit);
     } catch {
       // Fall through to native fetch if unexpected router error
     }
@@ -118,11 +127,11 @@ export async function demoAwareFetch(
         resp = await nativeFetch(nextReq);
       }
       if (resp.status === 404) {
-        return await handleClientStandaloneRequest(urlString, init);
+        return await handleClientStandaloneRequest(urlString, resolvedInit);
       }
       return resp;
     } catch {
-      return await handleClientStandaloneRequest(urlString, init);
+      return await handleClientStandaloneRequest(urlString, resolvedInit);
     }
   }
 
@@ -130,14 +139,14 @@ export async function demoAwareFetch(
     const res = await nativeFetch(input, init);
     // If backend returns 404 for an /api/v1 route, transparently fall back to client router
     if (isApiV1 && (res.status === 404 || res.status === 502)) {
-      return await handleClientStandaloneRequest(urlString, init);
+      return await handleClientStandaloneRequest(urlString, resolvedInit);
     }
     return res;
-  } catch {
+  } catch (err) {
     if (isApiV1) {
-      return await handleClientStandaloneRequest(urlString, init);
+      return await handleClientStandaloneRequest(urlString, resolvedInit);
     }
-    throw new Error('Network request failed');
+    throw err;
   }
 }
 

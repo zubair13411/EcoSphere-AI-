@@ -5,6 +5,7 @@ import type { RouteMeta } from '../../app/routeCatalog';
 import { AppShell } from '../../components/layout';
 import { ChartFrame, type ChartSeries } from '../../components/data/ChartFrame';
 import { Badge, Button, EmptyState, Panel, SegmentedControl, Select } from '../../components/ui';
+import { formatSafeUtcIso } from '../../components/ErrorBoundary';
 import { apiRequest } from '../../services/apiClient';
 import type { ProbabilisticForecastResult } from './forecastEngine';
 
@@ -433,7 +434,7 @@ export const ForecastsPage: React.FC<{ routeMeta: RouteMeta }> = ({ routeMeta })
                         />
                       </td>
                       <td className="py-2.5 text-[var(--color-text-muted)] whitespace-nowrap">
-                        {new Date(row.latestUtc).toISOString().replace('T', ' ').slice(0, 19)}
+                        {formatSafeUtcIso(row.latestUtc, 19)}
                       </td>
                     </tr>
                   ))}

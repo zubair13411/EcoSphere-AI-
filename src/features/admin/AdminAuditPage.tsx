@@ -4,6 +4,7 @@ import { useAuth } from '../../app/authContext';
 import type { RouteMeta } from '../../app/routeCatalog';
 import { AppShell } from '../../components/layout';
 import { Alert, Badge, Button, EmptyState, Panel, SearchField } from '../../components/ui';
+import { formatSafeUtcIso } from '../../components/ErrorBoundary';
 import { apiRequest } from '../../services/apiClient';
 import type { DeadLetterDto } from '../monitoring/monitoringTypes';
 
@@ -132,7 +133,7 @@ export const AdminAuditPage: React.FC<{ routeMeta: RouteMeta }> = ({ routeMeta }
                     {filteredEvents.map((ev) => (
                       <tr key={ev.id}>
                         <td className="py-2.5 pr-3 whitespace-nowrap text-[var(--color-text-muted)]">
-                          {new Date(ev.createdAt).toISOString().replace('T', ' ').slice(0, 19)}
+                          {formatSafeUtcIso(ev.createdAt, 19)}
                         </td>
                         <td className="py-2.5 pr-3">
                           <Badge text={ev.action} tone="info" size="sm" />
@@ -174,7 +175,7 @@ export const AdminAuditPage: React.FC<{ routeMeta: RouteMeta }> = ({ routeMeta }
                   {deadLetters.map((dlq) => (
                     <tr key={dlq.id}>
                       <td className="py-2.5 pr-3 whitespace-nowrap text-[var(--color-text-muted)]">
-                        {new Date(dlq.createdAt).toISOString().replace('T', ' ').slice(0, 19)}
+                        {formatSafeUtcIso(dlq.createdAt, 19)}
                       </td>
                       <td className="py-2.5 pr-3 type-mono-s text-[var(--color-text-primary)]">
                         {dlq.deviceId || 'unknown'} / {dlq.measurementId || 'none'}
