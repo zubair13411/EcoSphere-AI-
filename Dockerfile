@@ -110,4 +110,4 @@ USER node
 
 EXPOSE 3000
 
-CMD ["npm", "start"]
+CMD ["./node_modules/.bin/tsx", "server.ts"]
