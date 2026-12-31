@@ -9,6 +9,7 @@ import { TelemetryIngestionWorker } from './src/server/mqttWorker';
 import { PostgresCoreRepository } from './src/server/postgres/coreRepository';
 import { CollaborationPgDatabase } from './src/server/collaboration/pgDatabase';
 import { resolveObjectStorageAdapter } from './src/server/storage/objectStorage';
+import { restoreSqliteSnapshotBeforeOpen, SqliteSnapshotPersistence } from './src/server/sqliteSnapshotPersistence';
 import { ProductionPgDatabase, resolvePostgresConnectionString } from './src/server/postgres/pgDatabase';
 import {
   InProcessRealtimeEventBus,
@@ -30,9 +31,27 @@ async function bootstrap() {
   const port = diag.port;
   const isProd = diag.nodeEnv === 'production';
 
-  const db = new BackendDatabase();
-  const objectStorage = resolveObjectStorageAdapter({ localRootDir: db.evidenceDir });
+  const dataDir = path.resolve(process.cwd(), process.env.ECOSPHERE_DATA_DIR || '.ecosphere-data');
+  const sqlitePath = path.join(dataDir, 'ecosphere-backend.sqlite');
+  const evidenceDir = path.join(dataDir, 'evidence-objects');
+  fs.mkdirSync(evidenceDir, { recursive: true });
+  const objectStorage = resolveObjectStorageAdapter({ localRootDir: evidenceDir });
   const storageBackend = objectStorage.backend;
+  const requireSqliteSnapshot = (process.env.REQUIRE_SQLITE_SNAPSHOT_IN_PRODUCTION ?? 'false').trim().toLowerCase() === 'true';
+  const snapshotEnabled = storageBackend === 'neon' || requireSqliteSnapshot;
+
+  // Render Free disks are ephemeral. Restore the last acknowledged SQLite
+  // snapshot before BackendDatabase opens the file or initializes empty tables.
+  const snapshotRestore = snapshotEnabled
+    ? await restoreSqliteSnapshotBeforeOpen(sqlitePath, objectStorage)
+    : { restored: false, objectKey: '', sha256: null, sizeBytes: 0, restoredAt: null };
+  const db = new BackendDatabase({ dbPath: sqlitePath, storageDir: dataDir });
+  const sqliteSnapshots = snapshotEnabled
+    ? new SqliteSnapshotPersistence(db, objectStorage)
+    : null;
+  if (sqliteSnapshots) {
+    await sqliteSnapshots.initialize();
+  }
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
@@ -120,23 +139,27 @@ async function bootstrap() {
   const mqttWorker = new TelemetryIngestionWorker(
     db,
     (measurement: StoredMeasurementRecord, alerts: EnvironmentalAlertRecord[]) => {
-      if (pgCore) {
-        void pgCore.ingestMeasurementTransactional(measurement, alerts).catch((error: unknown) => {
-          console.error(
-            JSON.stringify({
-              event: 'postgres_telemetry_persist_failed',
-              deviceId: measurement.deviceId,
-              message: error instanceof Error ? error.message : 'Unknown PostgreSQL persistence error',
-            }),
-          );
-        });
-        return;
-      }
-      void eventBus.publish({
-        eventType: 'telemetry:ingested',
-        deviceId: measurement.deviceId,
-        measurement,
-        alerts,
+      void (async () => {
+        if (pgCore) {
+          await pgCore.ingestMeasurementTransactional(measurement, alerts);
+        } else {
+          await eventBus.publish({
+            eventType: 'telemetry:ingested',
+            deviceId: measurement.deviceId,
+            measurement,
+            alerts,
+          });
+        }
+        // MQTT writes are acknowledged only after the Neon snapshot is durable.
+        if (sqliteSnapshots) await sqliteSnapshots.flush();
+      })().catch((error: unknown) => {
+        console.error(
+          JSON.stringify({
+            event: 'telemetry_persistence_failed',
+            deviceId: measurement.deviceId,
+            message: error instanceof Error ? error.message : 'Unknown telemetry persistence error',
+          }),
+        );
       });
     },
   );
@@ -151,6 +174,47 @@ async function bootstrap() {
   }
 
   app.use('/api/v1', createCorsMiddleware());
+
+  // Mutating API responses are delayed until the whole synchronous SQLite state
+  // has been snapshotted and checksum-verified in Neon private object storage.
+  if (sqliteSnapshots) {
+    app.use('/api/v1', (req, res, next) => {
+      if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase())) {
+        next();
+        return;
+      }
+      const response = res as unknown as { end: (...args: any[]) => any; statusCode: number; removeHeader: (name: string) => void; setHeader: (name: string, value: string) => void };
+      const originalEnd = response.end.bind(res);
+      let ending = false;
+      response.end = (...args: any[]) => {
+        if (ending) return res;
+        ending = true;
+        void sqliteSnapshots.flush()
+          .then(() => originalEnd(...args))
+          .catch((error: unknown) => {
+            console.error(JSON.stringify({
+              event: 'sqlite_snapshot_flush_failed',
+              method: req.method,
+              path: req.path,
+              message: error instanceof Error ? error.message : 'Unknown snapshot persistence error',
+            }));
+            response.statusCode = 503;
+            response.removeHeader('Content-Length');
+            response.removeHeader('ETag');
+            response.setHeader('Content-Type', 'application/json; charset=utf-8');
+            originalEnd(JSON.stringify({
+              ok: false,
+              error: {
+                code: 'DURABLE_PERSISTENCE_FAILED',
+                message: 'The write could not be confirmed in durable storage. Please retry safely.',
+              },
+            }));
+          });
+        return res;
+      };
+      next();
+    });
+  }
 
   app.get('/api/v1/health/live', (_req, res) => {
     res.status(200).json({
@@ -168,6 +232,7 @@ async function bootstrap() {
     const requireGcs = (process.env.REQUIRE_GCS_IN_PRODUCTION ?? 'false').trim().toLowerCase() === 'true';
     const requireObjectStorage = (process.env.REQUIRE_OBJECT_STORAGE_IN_PRODUCTION ?? 'false').trim().toLowerCase() === 'true';
     const requireCorePostgres = (process.env.REQUIRE_CORE_POSTGRES_IN_PRODUCTION ?? 'false').trim().toLowerCase() === 'true';
+    const requireSnapshot = (process.env.REQUIRE_SQLITE_SNAPSHOT_IN_PRODUCTION ?? 'false').trim().toLowerCase() === 'true';
     // Core API CRUD still uses BackendDatabase (node:sqlite). Only device/telemetry
     // mirrors, selected repositories, and F19 use PostgreSQL; never report full
     // production readiness until the complete core persistence cutover is verified.
@@ -190,7 +255,10 @@ async function bootstrap() {
         ? await objectStorage.checkHealth()
         : true
     );
-    const corePersistenceReady = !requireCorePostgres || corePostgresCutoverComplete;
+    const snapshotReady = requireSnapshot
+      ? Boolean(sqliteSnapshots && await sqliteSnapshots.checkHealth())
+      : !requireSnapshot;
+    const corePersistenceReady = (!requireCorePostgres || corePostgresCutoverComplete) && snapshotReady;
     const ready = Boolean(sqliteHealth.ok) && pgReady && storageConfigured && storageConnected && corePersistenceReady;
 
     res.status(ready ? 200 : 503).json({
@@ -216,11 +284,14 @@ async function bootstrap() {
         ? { ok: collaborationPgHealth.ok, version: collaborationPgHealth.version }
         : { configured: false, required: requirePg },
       corePersistence: {
-        mode: 'sqlite_compatibility',
+        mode: sqliteSnapshots ? 'sqlite_neon_snapshot' : 'sqlite_local',
         cutoverComplete: corePostgresCutoverComplete,
         requiredPostgres: requireCorePostgres,
+        snapshotRequired: requireSnapshot,
+        snapshot: sqliteSnapshots?.getStatus() ?? null,
+        restoredFromSnapshotAtBoot: snapshotRestore.restored,
         ready: corePersistenceReady,
-        warning: 'core_api_routes_still_use_sqlite',
+        warning: corePostgresCutoverComplete ? undefined : 'core_api_routes_still_use_sqlite_with_remote_snapshot_compatibility',
       },
       storage: {
         backend: storageBackend,
@@ -337,6 +408,9 @@ async function bootstrap() {
         firebaseProjectId: diag.firebaseProjectId || 'unconfigured',
         sqliteMode: db.checkHealth().journalMode,
         postgresDevicesHydrated,
+        sqliteSnapshotRestored: snapshotRestore.restored,
+        sqliteSnapshotEnabled: Boolean(sqliteSnapshots),
+        sqliteSnapshotObjectKey: sqliteSnapshots?.getStatus().objectKey ?? null,
         collaborationPostgresMode: collaborationPgDb?.mode ?? 'unconfigured',
         mqttConfigured: diag.mqttConfigured,
         openAqConfigured: diag.openAqConfigured,
@@ -348,6 +422,9 @@ async function bootstrap() {
 
   const shutdown = async () => {
     await mqttWorker.stop();
+    if (sqliteSnapshots) {
+      await sqliteSnapshots.flush();
+    }
     if (wsController) {
       await wsController.close();
     }
