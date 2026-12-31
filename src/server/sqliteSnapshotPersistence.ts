@@ -161,12 +161,16 @@ export class SqliteSnapshotPersistence {
       { name: 'ledger-artifacts', directory: db.ledgerArtifactsDir },
       { name: 'ledger-checkpoints', directory: db.ledgerCheckpointsDir },
       { name: 'soil-artifacts', directory: db.soilArtifactsDir },
+      { name: 'f20-exports', directory: path.join(db.storageDir, 'f20-exports') },
     ];
     if (!Number.isFinite(this.maxSnapshotBytes) || this.maxSnapshotBytes < 1024) {
       throw new Error('SQLITE_SNAPSHOT_CONFIGURATION_ERROR: SQLITE_SNAPSHOT_MAX_BYTES must be at least 1024 bytes.');
     }
     if (!Number.isFinite(this.maxArtifactArchiveBytes) || this.maxArtifactArchiveBytes < 1024) {
       throw new Error('SQLITE_SNAPSHOT_CONFIGURATION_ERROR: SQLITE_ARTIFACT_ARCHIVE_MAX_BYTES must be at least 1024 bytes.');
+    }
+    for (const entry of this.artifactDirectories) {
+      fs.mkdirSync(entry.directory, { recursive: true });
     }
   }
 
