@@ -208,14 +208,38 @@ export class PostgresCoreRepository {
   }
 
   async listMeasurementsForDevice(deviceId: string, limit = 50): Promise<StoredMeasurementRecord[]> {
+    const safeLimit = Math.max(1, Math.min(500, Math.floor(limit)));
     const res = await this.pg.query<{ payload_json: string }>(
       `SELECT payload_json FROM environmental_measurements
        WHERE device_id = $1
        ORDER BY measured_at DESC
        LIMIT $2`,
-      [deviceId, limit],
+      [deviceId, safeLimit],
     );
     return res.rows.map((r) => JSON.parse(r.payload_json) as StoredMeasurementRecord);
+  }
+
+  async listRecentMeasurements(limit = 120): Promise<StoredMeasurementRecord[]> {
+    const safeLimit = Math.max(1, Math.min(500, Math.floor(limit)));
+    const res = await this.pg.query<{ payload_json: string }>(
+      `SELECT payload_json FROM environmental_measurements
+       ORDER BY measured_at DESC
+       LIMIT $1`,
+      [safeLimit],
+    );
+    return res.rows.map((r) => JSON.parse(r.payload_json) as StoredMeasurementRecord);
+  }
+
+  async listAlertsForDevice(deviceId: string, limit = 50): Promise<EnvironmentalAlertRecord[]> {
+    const safeLimit = Math.max(1, Math.min(500, Math.floor(limit)));
+    const res = await this.pg.query<{ payload_json: string }>(
+      `SELECT payload_json FROM environmental_alerts
+       WHERE device_id = $1
+       ORDER BY created_at DESC
+       LIMIT $2`,
+      [deviceId, safeLimit],
+    );
+    return res.rows.map((r) => JSON.parse(r.payload_json) as EnvironmentalAlertRecord);
   }
 
   async recordDeadLetter(entry: {
