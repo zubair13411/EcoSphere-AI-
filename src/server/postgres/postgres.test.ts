@@ -6,8 +6,14 @@
  */
 
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { BackendDatabase } from '../db';
+import { AnomalyRepository } from '../anomaly/anomalyRepository';
+import { BlueprintRepository } from '../blueprints/blueprintRepository';
+import { SpatialRepository } from '../spatial/spatialRepository';
 import { ProductionPgDatabase } from './pgDatabase';
 import { PostgresCoreRepository } from './coreRepository';
 import { runSqliteToPostgresMigration } from '../../../scripts/migrate-sqlite-to-pg';
@@ -16,8 +22,6 @@ import type {
   EnvironmentalDeviceRecord,
   StoredMeasurementRecord,
 } from '../types';
-
-const SQLITE_PATH = path.resolve(process.cwd(), '.ecosphere-data', 'ecosphere-backend.sqlite');
 
 test('PostgreSQL migrations apply all 142 core + 4 infra tables idempotently', async () => {
   const pg = new ProductionPgDatabase({ driver: 'pglite', pglitePath: ':memory:' });
@@ -257,11 +261,19 @@ test('realtime_event_outbox triggers PostgreSQL LISTEN/NOTIFY after commit', asy
 });
 
 test('runSqliteToPostgresMigration copies real EcoSphere SQLite DB into PostgreSQL idempotently', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecosphere-pg-mig-test-'));
+  const sqlitePath = path.join(tmpDir, 'ecosphere-backend.sqlite');
+  const seedDb = new BackendDatabase({ dbPath: sqlitePath, storageDir: tmpDir });
+  new AnomalyRepository(seedDb);
+  new SpatialRepository(seedDb);
+  new BlueprintRepository(seedDb.db, { exportsDir: path.join(tmpDir, 'f20-exports') });
+  seedDb.close();
+
   const dryPg = new ProductionPgDatabase({ driver: 'pglite', pglitePath: ':memory:' });
   const livePg = new ProductionPgDatabase({ driver: 'pglite', pglitePath: ':memory:' });
   try {
     const dryReport = await runSqliteToPostgresMigration({
-      sourcePath: SQLITE_PATH,
+      sourcePath: sqlitePath,
       targetPg: dryPg,
       dryRun: true,
     });
@@ -271,7 +283,7 @@ test('runSqliteToPostgresMigration copies real EcoSphere SQLite DB into PostgreS
     assert.ok(dryReport.totalSourceRows > 0, 'Expected seeded rows in SQLite');
 
     const firstCopy = await runSqliteToPostgresMigration({
-      sourcePath: SQLITE_PATH,
+      sourcePath: sqlitePath,
       targetPg: livePg,
       dryRun: false,
     });
@@ -285,7 +297,7 @@ test('runSqliteToPostgresMigration copies real EcoSphere SQLite DB into PostgreS
 
     // Idempotent second run must not duplicate rows or fail
     const secondCopy = await runSqliteToPostgresMigration({
-      sourcePath: SQLITE_PATH,
+      sourcePath: sqlitePath,
       targetPg: livePg,
       dryRun: false,
     });
@@ -298,6 +310,7 @@ test('runSqliteToPostgresMigration copies real EcoSphere SQLite DB into PostgreS
   } finally {
     await dryPg.close();
     await livePg.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
