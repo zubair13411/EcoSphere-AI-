@@ -20,6 +20,7 @@ import {
 } from '../../components/data';
 import { DEFAULT_MAP_LAYERS, EnvironmentalMap } from '../../components/map';
 import { defaultDemoRepository } from '../../data/demo/demoRepository';
+import { useAuth } from '../../app/authContext';
 import { formatMeasurementValue, formatTimestampPair } from '../../data/provenance';
 import type {
   EnvironmentalCategory,
@@ -58,9 +59,10 @@ const PERIOD_OPTIONS: Array<{ value: ImpactFilterState['period']; label: string 
 ];
 
 export const ImpactPage: React.FC = () => {
+  const { isDemoMode } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
-  const [viewMode, setViewMode] = useState<'demo' | 'empty'>('demo');
+  const [viewMode, setViewMode] = useState<'demo' | 'empty'>(() => isDemoMode ? 'demo' : 'empty');
 
   const filters: ImpactFilterState = useMemo(
     () => ({
@@ -96,25 +98,45 @@ export const ImpactPage: React.FC = () => {
   const loadImpactData = useCallback(async () => {
     setStatus('loading');
     try {
-      const [imp, stn, obs, inv, markers, water] = await Promise.all([
-        defaultDemoRepository.getImpactRecords(),
-        defaultDemoRepository.getStations(),
-        defaultDemoRepository.getObservations(),
-        defaultDemoRepository.getInterventions(),
-        defaultDemoRepository.getMapFeatures(),
-        defaultDemoRepository.getWaterMeasurements(),
-      ]);
-      setImpactRecords(imp);
-      setStations(stn);
-      setObservations(obs);
-      setInterventions(inv);
-      setMapMarkers(markers);
-      setWaterMeasurements(water);
+      if (isDemoMode) {
+        const [imp, stn, obs, inv, markers, water] = await Promise.all([
+          defaultDemoRepository.getImpactRecords(),
+          defaultDemoRepository.getStations(),
+          defaultDemoRepository.getObservations(),
+          defaultDemoRepository.getInterventions(),
+          defaultDemoRepository.getMapFeatures(),
+          defaultDemoRepository.getWaterMeasurements(),
+        ]);
+        setImpactRecords(imp);
+        setStations(stn);
+        setObservations(obs);
+        setInterventions(inv);
+        setMapMarkers(markers);
+        setWaterMeasurements(water);
+        setViewMode('demo');
+      } else {
+        // The current API exposes authenticated impact evaluations, not a public
+        // aggregation of before/after outcome records. Display no sample outcomes
+        // in real accounts until a verified public impact feed is available.
+        setImpactRecords([]);
+        setStations([]);
+        setObservations([]);
+        setInterventions([]);
+        setMapMarkers([]);
+        setWaterMeasurements([]);
+        setViewMode('empty');
+      }
       setStatus('ready');
     } catch {
+      setImpactRecords([]);
+      setStations([]);
+      setObservations([]);
+      setInterventions([]);
+      setMapMarkers([]);
+      setWaterMeasurements([]);
       setStatus('error');
     }
-  }, []);
+  }, [isDemoMode]);
 
   useEffect(() => {
     void loadImpactData();
@@ -234,17 +256,24 @@ export const ImpactPage: React.FC = () => {
                 Public, aggregated view of before-and-after environmental evidence, monitoring
                 coverage, and reviewed outcomes across measured, calculated, and estimated records.
               </p>
+              <Badge
+                text={isDemoMode ? 'DEMO SAMPLE OUTCOMES' : 'LIVE IMPACT DATA NOT YET PUBLISHED'}
+                tone={isDemoMode ? 'simulated' : 'neutral'}
+                size="sm"
+              />
             </div>
 
             {/* State preview toggle so evaluators can inspect the required empty production state (§9.4) */}
             <div className="flex flex-wrap items-center gap-2">
-              <Button
-                variant={viewMode === 'demo' ? 'primary' : 'secondary'}
-                size="sm"
-                onClick={() => setViewMode('demo')}
-              >
-                Sample records
-              </Button>
+              {isDemoMode && (
+                <Button
+                  variant={viewMode === 'demo' ? 'primary' : 'secondary'}
+                  size="sm"
+                  onClick={() => setViewMode('demo')}
+                >
+                  Sample records
+                </Button>
+              )}
               <Button
                 variant={viewMode === 'empty' ? 'primary' : 'secondary'}
                 size="sm"
@@ -316,7 +345,7 @@ export const ImpactPage: React.FC = () => {
             isOpen={mobileFiltersOpen}
             onClose={() => setMobileFiltersOpen(false)}
             title="Filter impact summary"
-            description="Narrow sample records by region, domain category, and time window."
+            description={isDemoMode ? "Narrow demonstration records by region, domain category, and time window." : "No verified public impact records are currently available for this account."}
             placement="bottom"
             footer={
               <>
