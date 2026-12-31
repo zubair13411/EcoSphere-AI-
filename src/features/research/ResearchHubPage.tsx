@@ -84,7 +84,7 @@ const FOR_RESEARCHERS_ITEMS = [
 ];
 
 export const ResearchHubPage: React.FC = () => {
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, isDemoMode } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
 
@@ -117,25 +117,35 @@ export const ResearchHubPage: React.FC = () => {
       let items: ResearchItemRecord[] = [];
       let researchers: ResearcherProfileRecord[] = [];
 
-      if (backendItems.status === 'fulfilled' && backendItems.value.items.length > 0) {
-        items = backendItems.value.items as any;
-      } else {
+      if (backendItems.status === 'fulfilled') {
+        items = backendItems.value.items as unknown as ResearchItemRecord[];
+      } else if (isDemoMode) {
         items = await defaultDemoRepository.getResearchItems();
+      } else {
+        throw backendItems.reason instanceof Error
+          ? backendItems.reason
+          : new Error('Live research records are temporarily unavailable.');
       }
 
-      if (backendResearchers.status === 'fulfilled' && backendResearchers.value.length > 0) {
-        researchers = backendResearchers.value as any;
-      } else {
+      if (backendResearchers.status === 'fulfilled') {
+        researchers = backendResearchers.value as unknown as ResearcherProfileRecord[];
+      } else if (isDemoMode) {
         researchers = await defaultDemoRepository.getResearcherProfiles();
+      } else {
+        throw backendResearchers.reason instanceof Error
+          ? backendResearchers.reason
+          : new Error('Live researcher profiles are temporarily unavailable.');
       }
 
       setAllItems(items);
       setAllResearchers(researchers);
       setStatus('ready');
     } catch {
+      setAllItems([]);
+      setAllResearchers([]);
       setStatus('error');
     }
-  }, []);
+  }, [isDemoMode]);
 
   useEffect(() => {
     void loadResearch();
