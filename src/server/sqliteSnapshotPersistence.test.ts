@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
+import { execFileSync } from 'node:child_process';
 import express from 'express';
 import { createServer } from 'node:http';
 import { BackendDatabase } from './db';
@@ -54,6 +55,12 @@ test('SQLite snapshot is uploaded, verified, restored, and preserves all existin
   fs.rmSync(`${dbPath}-wal`, { force: true });
   fs.rmSync(`${dbPath}-shm`, { force: true });
   fs.rmSync(path.join(dataDir, 'satellite-artifacts', 'satellite-scene.bin'), { force: true });
+
+  const archiveBytes = await storage.getObject('system/artifacts/ecosphere-artifacts.tar.gz');
+  const archivePath = path.join(root, 'pre-restore-artifacts.tar.gz');
+  fs.writeFileSync(archivePath, archiveBytes);
+  const archiveListing = execFileSync('tar', ['--list', '--gzip', '--file', archivePath], { encoding: 'utf8' });
+  assert.match(archiveListing, /satellite-artifacts\/satellite-scene\.bin/);
 
   const restored = await restoreSqliteSnapshotBeforeOpen(
     dbPath,
