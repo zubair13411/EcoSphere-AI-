@@ -244,7 +244,8 @@ export const ResearchArticleDetailPage: React.FC = () => {
         try {
           const res = await fetchResearchItems({ limit: 100 });
           all = res.items as unknown as ResearchItemRecord[];
-        } catch {
+        } catch (liveError) {
+          if (!isDemoMode) throw liveError;
           all = await defaultDemoRepository.getResearchItems();
         }
         setRelatedDatasets(all.filter((d) => found?.relatedDatasetIds?.includes(d.id)));
@@ -1070,6 +1071,7 @@ export const ResearchProjectDetailPage: React.FC = () => {
    Zero fabricated citation metrics or h-index scores.
    ========================================================================== */
 export const ResearcherProfileDetailPage: React.FC = () => {
+  const { isDemoMode } = useAuth();
   const { researcherId } = useParams<{ researcherId: string }>();
   const backHref = useBackToHubHref();
   const location = useLocation();
@@ -1091,7 +1093,8 @@ export const ResearcherProfileDetailPage: React.FC = () => {
         ]);
         found = p as unknown as ResearcherProfileRecord;
         items = allRes.items as unknown as ResearchItemRecord[];
-      } catch {
+      } catch (liveError) {
+        if (!isDemoMode) throw liveError;
         const [p, allDemo] = await Promise.all([
           defaultDemoRepository.getResearcherProfileById(researcherId),
           defaultDemoRepository.getResearchItems(),
@@ -1107,7 +1110,7 @@ export const ResearcherProfileDetailPage: React.FC = () => {
     } catch {
       setStatus('error');
     }
-  }, [researcherId]);
+  }, [researcherId, isDemoMode]);
 
   useEffect(() => {
     void loadProfile();
