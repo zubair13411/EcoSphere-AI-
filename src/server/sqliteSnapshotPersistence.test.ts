@@ -112,7 +112,7 @@ test('SQLite snapshot serializes concurrent flushes and keeps the last acknowled
     await Promise.all([first, second]);
 
     const status = persistence.getStatus();
-    assert.equal(status.flushCount, 3);
+    assert.equal(status.flushCount, 2, 'Concurrent flush calls coalesce into one upload for a shared mutation batch.');
     const remote = await storage.getObject('system/sqlite/queued.sqlite');
     const restoredPath = path.join(root, 'restored.sqlite');
     fs.writeFileSync(restoredPath, remote);
@@ -176,6 +176,7 @@ test('mutating API responses wait for durable snapshot upload', async () => {
     maxSnapshotBytes: 10 * 1024 * 1024,
   });
   await persistence.initialize();
+  db.db.exec('CREATE TABLE snapshot_probe_http (id INTEGER PRIMARY KEY, value TEXT NOT NULL)');
 
   const app = express();
   app.use(express.json());
@@ -184,8 +185,6 @@ test('mutating API responses wait for durable snapshot upload', async () => {
     db.db.prepare('INSERT INTO snapshot_probe_http (value) VALUES (?)').run('acknowledged');
     res.status(201).json({ ok: true });
   });
-  db.db.exec('CREATE TABLE snapshot_probe_http (id INTEGER PRIMARY KEY, value TEXT NOT NULL)');
-
   const server = createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
