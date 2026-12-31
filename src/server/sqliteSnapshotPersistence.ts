@@ -176,14 +176,20 @@ export class SqliteSnapshotPersistence {
       this.storage.headObject(this.artifactArchiveKey),
     ]);
     if (existing) {
+      if (!existingArtifacts) {
+        throw new Error('SQLITE_ARTIFACT_ARCHIVE_MISSING: Refusing startup because the database snapshot has no matching durable artifact archive.');
+      }
       this.lastSha256 = existing.sha256 || null;
       this.lastSizeBytes = existing.sizeBytes;
       this.lastUploadedAt = existing.uploadedAt;
       this.lastError = null;
-      if (existingArtifacts) {
-        await this.restoreArtifactArchive();
-      }
+      await this.restoreArtifactArchive();
       return;
+    }
+    // Recovery from a partial first snapshot: preserve the archive if its upload
+    // succeeded but the corresponding database snapshot did not.
+    if (existingArtifacts) {
+      await this.restoreArtifactArchive();
     }
     await this.flush();
   }
