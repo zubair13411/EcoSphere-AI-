@@ -36,9 +36,9 @@ services:
       - key: PYTHON_EXECUTABLE
         value: /opt/ecosphere-py/bin/python
       - key: CORS_ORIGINS
-        value: https://ecosphereaii.netlify.app
+        value: https://ecosphere-ai.pages.dev,https://ecosphereaii.netlify.app
       - key: APP_URL
-        value: https://ecosphereaii.netlify.app
+        value: https://ecosphere-ai.pages.dev
       # Paste your free Neon/Supabase Postgres connection string (or leave blank to start with SQLite + embedded F19 PGlite):
       - key: DATABASE_URL
         sync: false
