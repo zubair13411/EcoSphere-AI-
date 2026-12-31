@@ -1,11 +1,16 @@
-import mqtt, { type MqttClient } from 'mqtt';
+import crypto from 'node:crypto';
+import mqtt, { type IClientOptions, type MqttClient } from 'mqtt';
 import type { BackendDatabase } from './db';
 import { verifyDeviceCredential } from './authMiddleware';
+import { redactSecretsFromJson, stripSecretKeys } from './iot/iotEngine';
 import { checkDeviceCommunicationWatchdog, ingestTelemetry } from './telemetryEngine';
 import type { EnvironmentalAlertRecord, StoredMeasurementRecord, TelemetryIngestPayload } from './types';
 
+export const DEFAULT_MQTT_TOPIC_PATTERN = 'ecosphere/devices/+/telemetry';
+
 export interface MqttWorkerStatus {
   configured: boolean;
+  running: boolean;
   status: 'MQTT_PROVIDER_NOT_CONFIGURED' | 'CONNECTING' | 'CONNECTED' | 'DISCONNECTED' | 'ERROR';
   brokerUrl: string | null;
   topicPattern: string | null;
@@ -15,9 +20,72 @@ export interface MqttWorkerStatus {
   lastMessageAt: string | null;
 }
 
+export interface MqttWorkerOptions {
+  brokerUrl?: string;
+  topicPattern?: string;
+  username?: string;
+  password?: string;
+  connectFn?: (brokerUrl: string, opts?: IClientOptions) => MqttClient;
+  watchdogIntervalMs?: number;
+}
+
+const VALID_DEVICE_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
+
+export function parseTelemetryTopic(
+  topic: string,
+  topicPattern = DEFAULT_MQTT_TOPIC_PATTERN,
+): { ok: true; deviceId: string } | { ok: false; reason: string } {
+  if (typeof topic !== 'string' || !topic.trim()) {
+    return { ok: false, reason: 'MQTT_EMPTY_TOPIC' };
+  }
+  const cleanTopic = topic.trim();
+  if (cleanTopic.includes('+') || cleanTopic.includes('#') || cleanTopic.includes('..') || cleanTopic.includes('\0')) {
+    return { ok: false, reason: 'MQTT_INVALID_TOPIC_CHARS' };
+  }
+
+  const patternParts = topicPattern.trim().split('/').filter((seg) => seg.length > 0);
+  const topicParts = cleanTopic.split('/').filter((seg) => seg.length > 0);
+
+  // Enforce exact 4-segment default pattern ecosphere/devices/{deviceId}/telemetry
+  // or matching wildcard segment count when a custom +/telemetry prefix is configured.
+  const wildcardIndices = patternParts
+    .map((seg, idx) => (seg === '+' ? idx : -1))
+    .filter((idx) => idx >= 0);
+
+  if (wildcardIndices.length !== 1 || patternParts.length !== topicParts.length) {
+    return { ok: false, reason: 'MQTT_INVALID_TOPIC_STRUCTURE' };
+  }
+
+  const deviceIdx = wildcardIndices[0];
+  for (let i = 0; i < patternParts.length; i++) {
+    if (i === deviceIdx) continue;
+    if (patternParts[i] !== topicParts[i]) {
+      return { ok: false, reason: 'MQTT_INVALID_TOPIC_PREFIX' };
+    }
+  }
+
+  const deviceId = topicParts[deviceIdx];
+  if (!VALID_DEVICE_ID_PATTERN.test(deviceId)) {
+    return { ok: false, reason: 'MQTT_INVALID_TOPIC_DEVICE_ID' };
+  }
+
+  return { ok: true, deviceId };
+}
+
+function makeDeadLetterId(prefix: string): string {
+  return `${prefix}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+}
+
 export class TelemetryIngestionWorker {
   private client: MqttClient | null = null;
   private watchdogTimer: NodeJS.Timeout | null = null;
+  private started = false;
+  private readonly rawBrokerUrl: string;
+  private readonly configuredTopicPattern: string;
+  private readonly username?: string;
+  private readonly password?: string;
+  private readonly connectFn: (brokerUrl: string, opts?: IClientOptions) => MqttClient;
+  private readonly watchdogIntervalMs: number;
   private status: MqttWorkerStatus;
 
   constructor(
@@ -26,14 +94,26 @@ export class TelemetryIngestionWorker {
       measurement: StoredMeasurementRecord,
       alerts: EnvironmentalAlertRecord[],
     ) => void,
+    options?: MqttWorkerOptions,
   ) {
-    const brokerUrl = process.env.MQTT_BROKER_URL?.trim() || '';
-    const topicPattern =
-      process.env.MQTT_TOPIC_PREFIX?.trim() || 'ecosphere/devices/+/telemetry';
+    const rawUrl = (options?.brokerUrl ?? process.env.MQTT_BROKER_URL ?? '').trim();
+    const topicPattern = (
+      options?.topicPattern ??
+      process.env.MQTT_TOPIC_PREFIX ??
+      DEFAULT_MQTT_TOPIC_PATTERN
+    ).trim() || DEFAULT_MQTT_TOPIC_PATTERN;
 
-    if (!brokerUrl || brokerUrl.startsWith('MY_')) {
+    this.rawBrokerUrl = rawUrl && !rawUrl.startsWith('MY_') ? rawUrl : '';
+    this.configuredTopicPattern = topicPattern;
+    this.username = (options?.username ?? process.env.MQTT_USERNAME ?? '').trim() || undefined;
+    this.password = (options?.password ?? process.env.MQTT_PASSWORD ?? '').trim() || undefined;
+    this.connectFn = options?.connectFn ?? ((url, opts) => mqtt.connect(url, opts));
+    this.watchdogIntervalMs = options?.watchdogIntervalMs ?? 60_000;
+
+    if (!this.rawBrokerUrl) {
       this.status = {
         configured: false,
+        running: false,
         status: 'MQTT_PROVIDER_NOT_CONFIGURED',
         brokerUrl: null,
         topicPattern: null,
@@ -45,9 +125,10 @@ export class TelemetryIngestionWorker {
     } else {
       this.status = {
         configured: true,
-        status: 'CONNECTING',
-        brokerUrl: this.redactUrl(brokerUrl),
-        topicPattern,
+        running: false,
+        status: 'DISCONNECTED',
+        brokerUrl: this.redactUrl(this.rawBrokerUrl),
+        topicPattern: this.configuredTopicPattern,
         messagesProcessed: 0,
         deadLetters: 0,
         lastError: null,
@@ -65,20 +146,48 @@ export class TelemetryIngestionWorker {
     }
   }
 
-  start(): void {
-    const rawBrokerUrl = process.env.MQTT_BROKER_URL?.trim() || '';
-    if (rawBrokerUrl && !rawBrokerUrl.startsWith('MY_')) {
-      const topicPattern = this.status.topicPattern || 'ecosphere/devices/+/telemetry';
-      this.client = mqtt.connect(rawBrokerUrl, {
-        username: process.env.MQTT_USERNAME?.trim() || undefined,
-        password: process.env.MQTT_PASSWORD?.trim() || undefined,
-        reconnectPeriod: 5000,
-      });
+  private recordSafeDeadLetter(params: {
+    prefix: string;
+    deviceId: string | null;
+    measurementId: string | null;
+    reason: string;
+    rawPayload: string;
+  }): void {
+    this.status.deadLetters += 1;
+    this.db.recordDeadLetter({
+      id: makeDeadLetterId(params.prefix),
+      deviceId: params.deviceId,
+      measurementId: params.measurementId,
+      reason: params.reason,
+      rawPayloadJson: redactSecretsFromJson(params.rawPayload),
+      retryCount: 0,
+      createdAt: new Date().toISOString(),
+    });
+  }
 
-      this.client.on('connect', () => {
+  start(): void {
+    if (this.started) {
+      return;
+    }
+    this.started = true;
+    this.status.running = true;
+
+    if (this.rawBrokerUrl) {
+      this.status.status = 'CONNECTING';
+      this.status.lastError = null;
+      const client = this.connectFn(this.rawBrokerUrl, {
+        username: this.username,
+        password: this.password,
+        reconnectPeriod: 5000,
+        rejectUnauthorized: true,
+      });
+      this.client = client;
+
+      client.on('connect', () => {
+        if (!this.started) return;
         this.status.status = 'CONNECTED';
         this.status.lastError = null;
-        this.client?.subscribe(topicPattern, (err) => {
+        client.subscribe(this.configuredTopicPattern, { qos: 1 }, (err) => {
           if (err) {
             this.status.status = 'ERROR';
             this.status.lastError = err.message;
@@ -86,77 +195,164 @@ export class TelemetryIngestionWorker {
         });
       });
 
-      this.client.on('error', (err) => {
-        this.status.status = 'ERROR';
-        this.status.lastError = err.message;
+      client.on('reconnect', () => {
+        if (!this.started) return;
+        this.status.status = 'CONNECTING';
       });
 
-      this.client.on('close', () => {
-        if (this.status.configured && this.status.status === 'CONNECTED') {
+      client.on('error', (err) => {
+        this.status.status = 'ERROR';
+        this.status.lastError = err?.message ? redactSecretsFromJson(err.message, 256) : 'MQTT_CLIENT_ERROR';
+      });
+
+      client.on('close', () => {
+        if (this.status.configured && (this.status.status === 'CONNECTED' || this.status.status === 'CONNECTING')) {
           this.status.status = 'DISCONNECTED';
         }
       });
 
-      this.client.on('message', (topic, messageBuffer) => {
+      client.on('message', (topic: string, messageBuffer: Buffer) => {
         void this.handleMqttMessage(topic, messageBuffer.toString('utf8'));
       });
     }
 
-    this.watchdogTimer = setInterval(() => {
-      checkDeviceCommunicationWatchdog(this.db);
-    }, 60_000);
-    this.watchdogTimer.unref();
+    if (this.watchdogIntervalMs > 0) {
+      this.watchdogTimer = setInterval(() => {
+        checkDeviceCommunicationWatchdog(this.db);
+      }, this.watchdogIntervalMs);
+      this.watchdogTimer.unref();
+    }
   }
 
-  private async handleMqttMessage(topic: string, rawPayload: string): Promise<void> {
+  async handleMqttMessage(topic: string, rawPayload: string): Promise<void> {
     this.status.lastMessageAt = new Date().toISOString();
-    let parsed: Record<string, unknown>;
-    try {
-      parsed = JSON.parse(rawPayload) as Record<string, unknown>;
-    } catch {
-      this.status.deadLetters += 1;
-      this.db.recordDeadLetter({
-        id: `dlq-mqtt-${Date.now()}`,
+
+    const parsedTopic = parseTelemetryTopic(topic, this.configuredTopicPattern);
+    if (!parsedTopic.ok) {
+      this.recordSafeDeadLetter({
+        prefix: 'dlq-mqtt-topic',
         deviceId: null,
         measurementId: null,
+        reason: `${parsedTopic.reason}: Rejected topic "${topic.slice(0, 128)}"`,
+        rawPayload,
+      });
+      return;
+    }
+
+    const topicDeviceId = parsedTopic.deviceId;
+    let parsed: Record<string, unknown>;
+    try {
+      const candidate = JSON.parse(rawPayload) as unknown;
+      if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+        this.recordSafeDeadLetter({
+          prefix: 'dlq-mqtt-schema',
+          deviceId: topicDeviceId,
+          measurementId: null,
+          reason: 'MQTT_INVALID_PAYLOAD_OBJECT',
+          rawPayload,
+        });
+        return;
+      }
+      parsed = candidate as Record<string, unknown>;
+    } catch {
+      this.recordSafeDeadLetter({
+        prefix: 'dlq-mqtt-json',
+        deviceId: topicDeviceId,
+        measurementId: null,
         reason: `MQTT_MALFORMED_JSON on topic ${topic}`,
-        rawPayloadJson: rawPayload.slice(0, 2048),
-        retryCount: 0,
-        createdAt: new Date().toISOString(),
+        rawPayload,
       });
       return;
     }
 
-    const topicParts = topic.split('/');
-    const topicDeviceId = topicParts.length >= 3 ? topicParts[2] : undefined;
-    const deviceId =
-      typeof parsed.deviceId === 'string' && parsed.deviceId.trim()
-        ? parsed.deviceId.trim()
-        : topicDeviceId || '';
+    const measurementId =
+      typeof parsed.measurementId === 'string' && parsed.measurementId.trim()
+        ? parsed.measurementId.trim()
+        : null;
+
+    // Require payload.deviceId (if present) to match topic deviceId strictly
+    const rawPayloadDeviceId =
+      typeof parsed.deviceId === 'string' ? parsed.deviceId.trim() : undefined;
+    if (rawPayloadDeviceId !== undefined && rawPayloadDeviceId.length > 0 && rawPayloadDeviceId !== topicDeviceId) {
+      this.recordSafeDeadLetter({
+        prefix: 'dlq-mqtt-mismatch',
+        deviceId: topicDeviceId,
+        measurementId,
+        reason: `MQTT_TOPIC_DEVICE_MISMATCH: topic="${topicDeviceId}" payload="${rawPayloadDeviceId.slice(0, 64)}"`,
+        rawPayload,
+      });
+      return;
+    }
+
+    const device = this.db.getDevice(topicDeviceId);
+    if (!device) {
+      this.recordSafeDeadLetter({
+        prefix: 'dlq-mqtt-unknown',
+        deviceId: topicDeviceId,
+        measurementId,
+        reason: 'MQTT_UNKNOWN_DEVICE',
+        rawPayload,
+      });
+      return;
+    }
+
+    if (device.retiredAt || device.operationalStatus === 'DISABLED') {
+      this.recordSafeDeadLetter({
+        prefix: 'dlq-mqtt-disabled',
+        deviceId: topicDeviceId,
+        measurementId,
+        reason: device.retiredAt ? 'MQTT_DEVICE_RETIRED' : 'MQTT_DEVICE_DISABLED',
+        rawPayload,
+      });
+      return;
+    }
+
+    if (device.protocol !== 'MQTT') {
+      this.recordSafeDeadLetter({
+        prefix: 'dlq-mqtt-proto',
+        deviceId: topicDeviceId,
+        measurementId,
+        reason: `MQTT_DEVICE_PROTOCOL_MISMATCH: device uses "${device.protocol}"`,
+        rawPayload,
+      });
+      return;
+    }
+
+    if (device.mode !== 'PHYSICAL') {
+      this.recordSafeDeadLetter({
+        prefix: 'dlq-mqtt-mode',
+        deviceId: topicDeviceId,
+        measurementId,
+        reason: `MQTT_DEVICE_NOT_PHYSICAL: device mode is "${device.mode}"`,
+        rawPayload,
+      });
+      return;
+    }
+
     const deviceToken = typeof parsed.deviceToken === 'string' ? parsed.deviceToken.trim() : '';
-
-    const devAuth = this.db.getDeviceWithCredentialHash(deviceId);
+    const devAuth = this.db.getDeviceWithCredentialHash(topicDeviceId);
     if (!devAuth || !deviceToken || !verifyDeviceCredential(deviceToken, devAuth.credentialHash)) {
-      this.status.deadLetters += 1;
-      this.db.recordDeadLetter({
-        id: `dlq-mqtt-auth-${Date.now()}`,
-        deviceId: deviceId || null,
-        measurementId: typeof parsed.measurementId === 'string' ? parsed.measurementId : null,
+      this.recordSafeDeadLetter({
+        prefix: 'dlq-mqtt-auth',
+        deviceId: topicDeviceId,
+        measurementId,
         reason: 'MQTT_DEVICE_AUTH_FAILED',
-        rawPayloadJson: rawPayload.slice(0, 2048),
-        retryCount: 0,
-        createdAt: new Date().toISOString(),
+        rawPayload,
       });
       return;
     }
 
+    // Never pass deviceToken or other secret keys into ingestTelemetry()
+    const sanitizedPayload = stripSecretKeys(parsed) as unknown as TelemetryIngestPayload;
     const res = ingestTelemetry(this.db, {
-      ...(parsed as unknown as TelemetryIngestPayload),
-      deviceId,
+      ...sanitizedPayload,
+      deviceId: topicDeviceId,
+      dataOrigin: 'REAL_SENSOR_DATA',
     });
+
     if (res.ok && res.measurement) {
-      this.status.messagesProcessed += 1;
       if (!res.deduplicated) {
+        this.status.messagesProcessed += 1;
         this.onTelemetryAccepted?.(res.measurement, res.createdAlerts ?? []);
       }
     } else {
@@ -169,15 +365,23 @@ export class TelemetryIngestionWorker {
   }
 
   async stop(): Promise<void> {
+    this.started = false;
+    this.status.running = false;
     if (this.watchdogTimer) {
       clearInterval(this.watchdogTimer);
       this.watchdogTimer = null;
     }
     if (this.client) {
-      await new Promise<void>((resolve) => {
-        this.client!.end(false, {}, () => resolve());
-      });
+      const activeClient = this.client;
       this.client = null;
+      await new Promise<void>((resolve) => {
+        activeClient.end(false, {}, () => resolve());
+      });
+    }
+    if (this.status.configured) {
+      this.status.status = 'DISCONNECTED';
+    } else {
+      this.status.status = 'MQTT_PROVIDER_NOT_CONFIGURED';
     }
   }
 }

@@ -1,13 +1,21 @@
 /**
- * EcoSphere AI — Showcase Demo Client Transport
- * Automatically routes /api/v1/* requests to the isolated sandbox /api/v1/demo/sandbox/*
- * when showcase demo mode is active.
+ * EcoSphere AI — Showcase Demo & Configured Backend Client Transport
  *
- * Works both when `window.fetch` is writable and when the host environment exposes
- * a read-only / getter-only `window.fetch` property.
+ * Strict routing priority:
+ *   1. REAL_API (VITE_API_BASE_URL set) -> always calls real backend; ZERO demo fallback.
+ *   2. SHOWCASE_DEMO (explicit demo session or VITE_ENABLE_STANDALONE_DEMO=true) -> isolated
+ *      /api/v1/demo/sandbox/* backend route, or standalone router only on static showcase hosts.
+ *   3. BACKEND_UNCONFIGURED (static host without VITE_API_BASE_URL and no demo session) ->
+ *      returns honest HTTP 503 BACKEND_NOT_CONFIGURED response (never silent fake data).
+ *   4. SAME_ORIGIN_API (local dev / preview / Cloud Run monolith) -> calls same-origin backend.
  */
 
 import { handleClientStandaloneRequest, isStandaloneHost } from './clientStandaloneRouter';
+import {
+  buildApiUrl,
+  getConfiguredApiBaseUrl,
+  resolveRuntimeApiMode,
+} from './runtimeConfig';
 
 let demoTransportActive = false;
 let globalInterceptorInstalled = false;
@@ -58,6 +66,23 @@ export function resolveDemoApiUrl(inputUrl: string): string {
   return inputUrl;
 }
 
+function makeBackendUnconfiguredResponse(): Response {
+  return new Response(
+    JSON.stringify({
+      ok: false,
+      error: {
+        code: 'BACKEND_NOT_CONFIGURED',
+        message:
+          'No live backend API URL is configured for this deployment. Set VITE_API_BASE_URL to connect to the EcoSphere backend, or explicitly enter Showcase Demo Mode.',
+      },
+    }),
+    {
+      status: 503,
+      headers: { 'Content-Type': 'application/json' },
+    },
+  );
+}
+
 export async function demoAwareFetch(
   input: RequestInfo | URL,
   init?: RequestInit,
@@ -78,6 +103,10 @@ export async function demoAwareFetch(
     urlString === '/api/v1' ||
     urlString.includes('/api/v1/');
 
+  if (!isApiV1) {
+    return nativeFetch(input, init);
+  }
+
   const resolvedInit: RequestInit =
     input instanceof Request
       ? {
@@ -87,79 +116,82 @@ export async function demoAwareFetch(
         }
       : (init ?? {});
 
-  // If deployed to a static host without a Node backend (e.g. Netlify, Vercel, GitHub Pages)
-  if (isApiV1 && isStandaloneHost()) {
-    try {
-      return await handleClientStandaloneRequest(urlString, resolvedInit);
-    } catch {
-      // Fall through to native fetch if unexpected router error
+  const apiBase = getConfiguredApiBaseUrl();
+  const staticHost = isStandaloneHost();
+  const isDemoControl = urlString.includes('/api/v1/demo/') || urlString.endsWith('/api/v1/demo');
+  const mode = resolveRuntimeApiMode({
+    apiBaseUrl: apiBase,
+    isStandaloneHost: staticHost,
+    demoSessionActive: demoTransportActive,
+  });
+
+  // 1. REAL_API: configured backend base URL — never substitute standalone/demo data!
+  if (mode === 'REAL_API') {
+    const targetUrl =
+      demoTransportActive && !isDemoControl
+        ? buildApiUrl(resolveDemoApiUrl(urlString), apiBase)
+        : buildApiUrl(urlString, apiBase);
+
+    const nextHeaders = new Headers(resolvedInit.headers);
+    if (demoTransportActive && !isDemoControl) {
+      nextHeaders.delete('Authorization');
+      nextHeaders.set('X-Requested-With', 'EcoSphere-Demo');
     }
+
+    return nativeFetch(targetUrl, {
+      ...resolvedInit,
+      headers: nextHeaders,
+    });
   }
 
-  const isDemoControl = urlString.includes('/api/v1/demo/') || urlString.endsWith('/api/v1/demo');
+  // 2. Explicit Showcase Demo mode without a separate API base URL
+  if (mode === 'SHOWCASE_DEMO') {
+    if (staticHost) {
+      return handleClientStandaloneRequest(urlString, resolvedInit);
+    }
 
-  if (demoTransportActive && isApiV1 && !isDemoControl) {
-    const rewrittenPath = resolveDemoApiUrl(urlString);
-    const nextHeaders = new Headers(
-      init?.headers || (input instanceof Request ? input.headers : undefined),
-    );
-
-    // In demo mode, strip Firebase / F19 Bearer token and tag with demo header
-    nextHeaders.delete('Authorization');
-    nextHeaders.set('X-Requested-With', 'EcoSphere-Demo');
+    const targetUrl = isDemoControl ? urlString : resolveDemoApiUrl(urlString);
+    const nextHeaders = new Headers(resolvedInit.headers);
+    if (!isDemoControl) {
+      nextHeaders.delete('Authorization');
+      nextHeaders.set('X-Requested-With', 'EcoSphere-Demo');
+    }
 
     const nextInit: RequestInit = {
-      ...init,
-      credentials: 'include', // Ensure HttpOnly demo cookie transmits
+      ...resolvedInit,
+      credentials: 'include',
       headers: nextHeaders,
     };
 
-    try {
-      let resp: Response;
-      if (typeof input === 'string' || input instanceof URL) {
-        resp = await nativeFetch(rewrittenPath, nextInit);
-      } else {
-        const nextReq = new Request(rewrittenPath, {
-          ...nextInit,
-          method: input.method,
-          body: init?.body ?? input.body,
-        });
-        resp = await nativeFetch(nextReq);
-      }
-      if (resp.status === 404) {
-        return await handleClientStandaloneRequest(urlString, resolvedInit);
-      }
-      return resp;
-    } catch {
-      return await handleClientStandaloneRequest(urlString, resolvedInit);
+    if (typeof input === 'string' || input instanceof URL) {
+      return nativeFetch(targetUrl, nextInit);
     }
+    const nextReq = new Request(targetUrl, {
+      ...nextInit,
+      method: input.method,
+      body: init?.body ?? input.body,
+    });
+    return nativeFetch(nextReq);
   }
 
-  try {
-    const res = await nativeFetch(input, init);
-    // If backend returns 404 for an /api/v1 route, transparently fall back to client router
-    if (isApiV1 && (res.status === 404 || res.status === 502)) {
-      return await handleClientStandaloneRequest(urlString, resolvedInit);
+  // 3. Explicit demo-control endpoints on a static host allow starting/checking Showcase Demo
+  if (mode === 'BACKEND_UNCONFIGURED') {
+    if (isDemoControl) {
+      return handleClientStandaloneRequest(urlString, resolvedInit);
     }
-    return res;
-  } catch (err) {
-    if (isApiV1) {
-      return await handleClientStandaloneRequest(urlString, resolvedInit);
-    }
-    throw err;
+    return makeBackendUnconfiguredResponse();
   }
+
+  // 4. SAME_ORIGIN_API (local dev / AI Studio preview / Cloud Run monolith)
+  return nativeFetch(input, init);
 }
 
 function installGlobalFetchInterceptor(): void {
   if (typeof window === 'undefined' || globalInterceptorInstalled) return;
   globalInterceptorInstalled = true;
 
-  // Always capture native fetch reference first (works even on getter-only properties)
   getNativeFetch();
 
-  // Only attempt to override window.fetch if the environment permits it.
-  // In sandboxed runtimes where window.fetch is getter-only & non-configurable,
-  // direct callers still route through demoAwareFetch().
   try {
     const ownDesc = Object.getOwnPropertyDescriptor(window, 'fetch');
     const proto = Object.getPrototypeOf(window);
@@ -182,7 +214,6 @@ function installGlobalFetchInterceptor(): void {
   }
 }
 
-// Install opportunistically in browser context (safe even on getter-only window.fetch)
 if (typeof window !== 'undefined') {
   installGlobalFetchInterceptor();
 }

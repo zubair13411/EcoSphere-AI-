@@ -635,12 +635,24 @@ test('External environmental providers return honest status, preserve nulls, and
   }
 });
 
-test('Satellite analysis endpoint returns CONFIGURATION_REQUIRED when unconfigured', async () => {
+test('Satellite analysis endpoint requires auth and returns CONFIGURATION_REQUIRED when unconfigured', async () => {
   const h = await startHardenedHarness();
   try {
-    const res = await fetch(`${h.apiBaseUrl}/monitoring/satellite/analyze`, {
+    // Unauthenticated call must remain rejected (401)
+    const unauthRes = await fetch(`${h.apiBaseUrl}/monitoring/satellite/analyze`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ indexType: 'NDWI' }),
+    });
+    assert.equal(unauthRes.status, 401);
+
+    // Authenticated researcher call succeeds with honest CONFIGURATION_REQUIRED status
+    const res = await fetch(`${h.apiBaseUrl}/monitoring/satellite/analyze`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer tok-researcher',
+      },
       body: JSON.stringify({ indexType: 'NDWI' }),
     });
     assert.equal(res.status, 200);

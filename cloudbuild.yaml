@@ -1,0 +1,162 @@
+# EcoSphere AI — Phase 1 Production Container Build & Verification Pipeline
+# Does NOT deploy to Cloud Run or push to Artifact Registry automatically.
+# Run manually with:
+#   gcloud builds submit --config=cloudbuild.yaml .
+
+substitutions:
+  _IMAGE_NAME: ecosphere-api:phase1-${SHORT_SHA}
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+  machineType: E2_HIGHCPU_8
+
+timeout: 1800s
+
+steps:
+  # 1. Build the production Node.js 22 + Python 3.11 container image
+  - id: build-production-image
+    name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - -t
+      - ${_IMAGE_NAME}
+      - .
+
+  # 2. Verify Node.js 22 runtime, Vite build output, entrypoint, config, and node:sqlite
+  - id: smoke-test-node-runtime
+    name: gcr.io/cloud-builders/docker
+    args:
+      - run
+      - --rm
+      - ${_IMAGE_NAME}
+      - node
+      - tests/container/node-runtime-smoke-test.mjs
+
+  # 3. Verify Python 3.11.x, required scientific/GIS/PDF imports, and real numerical/spatial ops
+  - id: smoke-test-python-runtime
+    name: gcr.io/cloud-builders/docker
+    args:
+      - run
+      - --rm
+      - ${_IMAGE_NAME}
+      - /opt/ecosphere-py/bin/python
+      - tests/container/python-runtime-smoke-test.py
+
+  # 4. Execute F06 (SWMM), F07 (BACI), and F20 (Blueprints + PDF) real engine smoke tests
+  - id: smoke-test-scientific-engines
+    name: gcr.io/cloud-builders/docker
+    args:
+      - run
+      - --rm
+      - ${_IMAGE_NAME}
+      - /opt/ecosphere-py/bin/python
+      - tests/container/scientific-engines-smoke-test.py
+
+  # 5. Run native Python unit test suites for F06, F07, and F20 inside the image
+  - id: test-f06-python-suite
+    name: gcr.io/cloud-builders/docker
+    args:
+      - run
+      - --rm
+      - ${_IMAGE_NAME}
+      - /opt/ecosphere-py/bin/python
+      - -m
+      - unittest
+      - discover
+      - -s
+      - src/server/digitalTwin/python
+      - -p
+      - test_*.py
+      - -v
+
+  - id: test-f07-python-suite
+    name: gcr.io/cloud-builders/docker
+    args:
+      - run
+      - --rm
+      - ${_IMAGE_NAME}
+      - /opt/ecosphere-py/bin/python
+      - -m
+      - unittest
+      - discover
+      - -s
+      - src/server/impact/python
+      - -p
+      - test_*.py
+      - -v
+
+  - id: test-f20-python-suite
+    name: gcr.io/cloud-builders/docker
+    args:
+      - run
+      - --rm
+      - ${_IMAGE_NAME}
+      - /opt/ecosphere-py/bin/pytest
+      - scripts/f20_engine/tests
+      - -v
+
+  # 6. Run Node.js / TypeScript lint, build, security & scientific integration tests
+  - id: build-test-runner-stage
+    name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - --target
+      - builder
+      - -t
+      - ${_IMAGE_NAME}-builder
+      - .
+
+  - id: run-node-regression-tests
+    name: gcr.io/cloud-builders/docker
+    args:
+      - run
+      - --rm
+      - ${_IMAGE_NAME}-builder
+      - sh
+      - -c
+      - |
+        npm run lint &&
+        npm run build &&
+        npx tsx --test \
+          src/server/backend.test.ts \
+          src/server/iot/iot.test.ts \
+          src/server/phase01.test.ts \
+          src/features/dashboard/dashboardLogic.test.ts \
+          src/server/demo/demo.test.ts \
+          src/server/collaboration/collaborationPolicies.test.ts \
+          src/server/phase95.test.ts \
+          src/server/mqttSecurity.test.ts \
+          src/services/apiClient.test.ts
+
+  # 7. Verify production Express startup, PORT=3000 binding, /api/v1/health, and SIGTERM shutdown
+  - id: smoke-test-server-startup
+    name: gcr.io/cloud-builders/docker
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        docker run -d \
+          --name ecosphere-cb-health \
+          -p 127.0.0.1:3000:3000 \
+          -e PORT=3000 \
+          -e NODE_ENV=production \
+          -e ECOSPHERE_DATA_DIR=/tmp/ecosphere-cb-data \
+          ${_IMAGE_NAME}
+        trap 'docker rm -f ecosphere-cb-health >/dev/null 2>&1 || true' EXIT
+        for i in $$(seq 1 30); do
+          if docker exec ecosphere-cb-health node -e "fetch('http://127.0.0.1:3000/api/v1/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"; then
+            echo "Health check passed on attempt $${i}"
+            break
+          fi
+          sleep 1
+          if [ "$${i}" -eq 30 ]; then
+            docker logs ecosphere-cb-health
+            exit 1
+          fi
+        done
+        docker stop --time 15 ecosphere-cb-health
+        CODE=$$(docker inspect ecosphere-cb-health --format '{{.State.ExitCode}}')
+        echo "Graceful exit code: $${CODE}"
+        test "$${CODE}" -eq 0 -o "$${CODE}" -eq 143
+

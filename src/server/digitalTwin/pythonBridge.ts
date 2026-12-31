@@ -17,17 +17,17 @@ function makeBridgeError(code: string, message: string, flags?: { isCancelled?: 
 }
 
 export function resolvePythonBinary(): string {
-  const configured = process.env.ECOSPHERE_PYTHON_BIN?.trim();
-  if (configured && fs.existsSync(configured)) {
-    return configured;
-  }
-  const workspaceVenv = path.resolve(process.cwd(), '.ecosphere-data/f20-venv/bin/python');
-  if (fs.existsSync(workspaceVenv)) {
-    return workspaceVenv;
-  }
-  const venvPy = '/opt/ecosphere-py/bin/python';
-  if (fs.existsSync(venvPy)) {
-    return venvPy;
+  const candidates = [
+    process.env.PYTHON_EXECUTABLE?.trim(),
+    process.env.ECOSPHERE_PYTHON_BIN?.trim(),
+    path.resolve(process.cwd(), '.ecosphere-data/f20-venv/bin/python'),
+    path.resolve(process.cwd(), '.venv/bin/python'),
+    '/opt/ecosphere-py/bin/python',
+  ];
+  for (const candidate of candidates) {
+    if (candidate && fs.existsSync(candidate)) {
+      return candidate;
+    }
   }
   return 'python3';
 }

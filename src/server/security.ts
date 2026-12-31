@@ -13,6 +13,7 @@ import {
 } from './authMiddleware';
 import type { BackendDatabase } from './db';
 import type { TelemetryIngestionWorker } from './mqttWorker';
+import type { RealtimeEventBus } from './realtimeEventBus';
 import type { AuthenticatedPrincipal, EnvironmentalAlertRecord, StoredMeasurementRecord } from './types';
 
 export interface StartupDiagnostics {
@@ -89,10 +90,29 @@ export function validateStartupEnvironment(): StartupDiagnostics {
   };
 }
 
+export function parseCorsOrigins(rawCorsOrigins?: string): string[] {
+  if (!rawCorsOrigins || typeof rawCorsOrigins !== 'string') return [];
+  const results: string[] = [];
+  for (const entry of rawCorsOrigins.split(',')) {
+    const trimmed = entry.trim();
+    if (!trimmed || trimmed === '*' || trimmed.startsWith('MY_')) continue;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        results.push(parsed.origin.toLowerCase());
+      }
+    } catch {
+      // Ignore malformed origin entry
+    }
+  }
+  return results;
+}
+
 export function isOriginAllowed(
   originHeader: string | undefined,
   hostHeader: string | undefined,
   configuredAppUrl = process.env.APP_URL,
+  configuredCorsOrigins = process.env.CORS_ORIGINS,
 ): boolean {
   if (!originHeader) return true;
   let parsedOrigin: URL;
@@ -122,6 +142,10 @@ export function isOriginAllowed(
     } catch {
       // Ignore malformed APP_URL
     }
+  }
+
+  for (const origin of parseCorsOrigins(configuredCorsOrigins)) {
+    allowed.add(origin);
   }
 
   return allowed.has(normalizedOrigin);
@@ -176,7 +200,7 @@ export function createSecurityHeadersMiddleware(isProd: boolean) {
   };
 }
 
-export function createCorsMiddleware(options?: { appUrl?: string }) {
+export function createCorsMiddleware(options?: { appUrl?: string; corsOrigins?: string }) {
   return (req: Request, res: Response, next: NextFunction): void => {
     const origin = req.headers.origin;
     if (!origin) {
@@ -184,7 +208,14 @@ export function createCorsMiddleware(options?: { appUrl?: string }) {
       return;
     }
 
-    if (!isOriginAllowed(origin, req.headers.host, options?.appUrl ?? process.env.APP_URL)) {
+    if (
+      !isOriginAllowed(
+        origin,
+        req.headers.host,
+        options?.appUrl ?? process.env.APP_URL,
+        options?.corsOrigins ?? process.env.CORS_ORIGINS,
+      )
+    ) {
       res.status(403).json({
         ok: false,
         error: {
@@ -231,7 +262,9 @@ export function attachTelemetryWebSocketServer(options: {
   mqttWorker: TelemetryIngestionWorker;
   verifyToken?: TokenVerifierFn;
   appUrl?: string;
+  corsOrigins?: string;
   authTimeoutMs?: number;
+  eventBus?: RealtimeEventBus;
 }): TelemetryWsController {
   const { server, db, mqttWorker } = options;
   const verifyToken = options.verifyToken ?? ((token: string) => verifyFirebaseIdToken(token));
@@ -278,7 +311,14 @@ export function attachTelemetryWebSocketServer(options: {
       return;
     }
 
-    if (!isOriginAllowed(req.headers.origin, req.headers.host, options.appUrl ?? process.env.APP_URL)) {
+    if (
+      !isOriginAllowed(
+        req.headers.origin,
+        req.headers.host,
+        options.appUrl ?? process.env.APP_URL,
+        options.corsOrigins ?? process.env.CORS_ORIGINS,
+      )
+    ) {
       socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
       socket.destroy();
       return;
@@ -385,25 +425,43 @@ export function attachTelemetryWebSocketServer(options: {
   }, 30_000);
   heartbeatInterval.unref();
 
+  const broadcastTelemetryLocal = (
+    measurement: StoredMeasurementRecord,
+    alerts: EnvironmentalAlertRecord[],
+  ) => {
+    for (const { ws, principal } of authenticatedClients.values()) {
+      if (!canClientReceiveDeviceEvent(principal, measurement.deviceId)) continue;
+      sendSafe(ws, { type: 'telemetry:ingested', measurement });
+      for (const alert of alerts) {
+        sendSafe(ws, { type: 'alert:created', alert });
+      }
+    }
+  };
+
+  const broadcastAlertLocal = (alert: EnvironmentalAlertRecord) => {
+    for (const { ws, principal } of authenticatedClients.values()) {
+      if (!canClientReceiveDeviceEvent(principal, alert.deviceId)) continue;
+      sendSafe(ws, { type: 'alert:updated', alert });
+    }
+  };
+
+  const unsubscribeEventBus = options.eventBus
+    ? options.eventBus.subscribe((event) => {
+        if (event.eventType === 'telemetry:ingested') {
+          broadcastTelemetryLocal(event.measurement, event.alerts);
+        } else if (event.eventType === 'alert:updated') {
+          broadcastAlertLocal(event.alert);
+        }
+      })
+    : null;
+
   return {
     wss,
-    broadcastTelemetry: (measurement, alerts) => {
-      for (const { ws, principal } of authenticatedClients.values()) {
-        if (!canClientReceiveDeviceEvent(principal, measurement.deviceId)) continue;
-        sendSafe(ws, { type: 'telemetry:ingested', measurement });
-        for (const alert of alerts) {
-          sendSafe(ws, { type: 'alert:created', alert });
-        }
-      }
-    },
-    broadcastAlert: (alert) => {
-      for (const { ws, principal } of authenticatedClients.values()) {
-        if (!canClientReceiveDeviceEvent(principal, alert.deviceId)) continue;
-        sendSafe(ws, { type: 'alert:updated', alert });
-      }
-    },
+    broadcastTelemetry: broadcastTelemetryLocal,
+    broadcastAlert: broadcastAlertLocal,
     getAuthenticatedClientCount: () => authenticatedClients.size,
     close: async () => {
+      if (unsubscribeEventBus) unsubscribeEventBus();
       clearInterval(heartbeatInterval);
       server.off('upgrade', handleUpgrade);
       for (const client of wss.clients) {

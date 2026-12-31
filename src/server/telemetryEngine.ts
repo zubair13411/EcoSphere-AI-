@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { BackendDatabase } from './db';
 import { AnomalyDetectionEngine } from './anomaly/anomalyDetectionEngine';
 import { AnomalyRepository } from './anomaly/anomalyRepository';
+import { redactSecretsFromJson } from './iot/iotEngine';
 import type {
   AlertConditionType,
   AlertSeverity,
@@ -136,7 +137,7 @@ function recordDeadLetterAndFail(
     deviceId,
     measurementId,
     reason: `${errorCode}: ${errorMessage}`,
-    rawPayloadJson: JSON.stringify(payload ?? {}),
+    rawPayloadJson: redactSecretsFromJson(JSON.stringify(payload ?? {})),
     retryCount: 0,
     createdAt: new Date().toISOString(),
   });

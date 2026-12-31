@@ -6,6 +6,12 @@ import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import { BackendDatabase } from './src/server/db';
 import { TelemetryIngestionWorker } from './src/server/mqttWorker';
+import { ProductionPgDatabase, resolvePostgresConnectionString } from './src/server/postgres/pgDatabase';
+import {
+  InProcessRealtimeEventBus,
+  PostgresRealtimeEventBus,
+  type RealtimeEventBus,
+} from './src/server/realtimeEventBus';
 import { createApiV1Router } from './src/server/apiV1Router';
 import {
   attachTelemetryWebSocketServer,
@@ -53,32 +59,113 @@ async function bootstrap() {
   app.use(express.json({ limit: '10mb' }));
 
   const server = http.createServer(app);
+  const embeddedMqttEnabled = (process.env.ENABLE_EMBEDDED_MQTT_WORKER ?? 'true').trim().toLowerCase() !== 'false';
+  const storageBackend = (process.env.STORAGE_BACKEND ?? 'local').trim().toLowerCase();
+  const pgConnStr = resolvePostgresConnectionString();
+
+  let pg: ProductionPgDatabase | null = null;
+  let eventBus: RealtimeEventBus = new InProcessRealtimeEventBus();
+  if (pgConnStr) {
+    pg = new ProductionPgDatabase({ connectionString: pgConnStr });
+    await pg.runMigrations();
+    eventBus = new PostgresRealtimeEventBus(pg);
+  }
+  await eventBus.start();
+
   let wsController: ReturnType<typeof attachTelemetryWebSocketServer> | null = null;
 
   const mqttWorker = new TelemetryIngestionWorker(
     db,
     (measurement: StoredMeasurementRecord, alerts: EnvironmentalAlertRecord[]) => {
-      wsController?.broadcastTelemetry(measurement, alerts);
+      void eventBus.publish({
+        eventType: 'telemetry:ingested',
+        deviceId: measurement.deviceId,
+        measurement,
+        alerts,
+      });
     },
   );
   wsController = attachTelemetryWebSocketServer({
     server,
     db,
     mqttWorker,
+    eventBus,
   });
-  mqttWorker.start();
+  if (embeddedMqttEnabled) {
+    mqttWorker.start();
+  }
 
   app.use('/api/v1', createCorsMiddleware());
+
+  app.get('/api/v1/health/live', (_req, res) => {
+    res.status(200).json({
+      ok: true,
+      service: 'ecosphere-backend',
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  app.get('/api/v1/health/ready', async (_req, res) => {
+    const sqliteHealth = db.checkHealth();
+    const pgHealth = pg ? await pg.healthCheck() : null;
+    const storageConfigured =
+      storageBackend === 'local' ||
+      (storageBackend === 'gcs' && Boolean(process.env.GCS_BUCKET_NAME?.trim()));
+    const ready = Boolean(sqliteHealth.ok) && (!pgHealth || pgHealth.ok) && storageConfigured;
+
+    res.status(ready ? 200 : 503).json({
+      ok: ready,
+      service: 'ecosphere-backend',
+      embeddedMqttEnabled,
+      eventBusMode: eventBus.mode,
+      sqlite: {
+        ok: sqliteHealth.ok,
+        journalMode: sqliteHealth.journalMode,
+      },
+      postgres: pgHealth
+        ? {
+            ok: pgHealth.ok,
+            driver: pgHealth.driver,
+            tableCount: pgHealth.tableCount,
+            migrationCount: pgHealth.migrationCount,
+            latencyMs: pgHealth.latencyMs,
+          }
+        : { configured: false },
+      storage: {
+        backend: storageBackend,
+        configured: storageConfigured,
+      },
+      mqtt: mqttWorker.getStatus(),
+    });
+  });
+
   app.use(
     '/api/v1',
     createApiV1Router({
       db,
       mqttWorker,
       onTelemetryBroadcast: (measurement, alerts) => {
-        wsController?.broadcastTelemetry(measurement, alerts);
+        if (eventBus.mode === 'postgres_outbox') {
+          void eventBus.publish({
+            eventType: 'telemetry:ingested',
+            deviceId: measurement.deviceId,
+            measurement,
+            alerts,
+          });
+        } else {
+          wsController?.broadcastTelemetry(measurement, alerts);
+        }
       },
       onAlertBroadcast: (alert) => {
-        wsController?.broadcastAlert(alert);
+        if (eventBus.mode === 'postgres_outbox') {
+          void eventBus.publish({
+            eventType: 'alert:updated',
+            deviceId: alert.deviceId,
+            alert,
+          });
+        } else {
+          wsController?.broadcastAlert(alert);
+        }
       },
     }),
   );
@@ -160,6 +247,10 @@ async function bootstrap() {
     await mqttWorker.stop();
     if (wsController) {
       await wsController.close();
+    }
+    await eventBus.close();
+    if (pg) {
+      await pg.close();
     }
     await new Promise<void>((resolve) => {
       server.close(() => resolve());

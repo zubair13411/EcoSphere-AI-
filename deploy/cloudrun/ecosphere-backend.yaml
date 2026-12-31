@@ -1,0 +1,97 @@
+# EcoSphere AI — Google Cloud Run Service Manifest (API & WebSocket Tier)
+# Replace REPLACE_* placeholders via CI/CD or deploy script. Never commit real secrets.
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: ecosphere-backend
+  labels:
+    app.kubernetes.io/name: ecosphere-backend
+    cloud.googleapis.com/location: asia-southeast1
+  annotations:
+    run.googleapis.com/ingress: all
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: "0"
+        autoscaling.knative.dev/maxScale: "10"
+        run.googleapis.com/cpu-throttling: "false"
+        run.googleapis.com/startup-cpu-boost: "true"
+        run.googleapis.com/cloudsql-instances: "REPLACE_PROJECT_ID:asia-southeast1:REPLACE_CLOUDSQL_INSTANCE"
+    spec:
+      serviceAccountName: ecosphere-backend@REPLACE_PROJECT_ID.iam.gserviceaccount.com
+      containerConcurrency: 80
+      timeoutSeconds: 300
+      containers:
+        - name: ecosphere-backend
+          image: asia-southeast1-docker.pkg.dev/REPLACE_PROJECT_ID/ecosphere/ecosphere-backend:REPLACE_IMAGE_TAG
+          ports:
+            - name: http1
+              containerPort: 3000
+          resources:
+            limits:
+              cpu: "2"
+              memory: "2Gi"
+          env:
+            - name: NODE_ENV
+              value: "production"
+            - name: PORT
+              value: "3000"
+            - name: ENABLE_EMBEDDED_MQTT_WORKER
+              value: "false"
+            - name: CORS_ORIGINS
+              value: "https://ecosphereaii.netlify.app"
+            - name: APP_URL
+              value: "https://ecosphereaii.netlify.app"
+            - name: STORAGE_BACKEND
+              value: "gcs"
+            - name: GCS_BUCKET_NAME
+              value: "REPLACE_GCS_BUCKET_NAME"
+            - name: POSTGRES_DRIVER
+              value: "pg"
+            - name: PG_POOL_MAX
+              value: "10"
+            - name: PYTHON_EXECUTABLE
+              value: "/opt/ecosphere-py/bin/python"
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: ecosphere-database-url
+                  key: latest
+            - name: OPENAQ_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: ecosphere-openaq-api-key
+                  key: latest
+            - name: COPERNICUS_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: ecosphere-copernicus-client-id
+                  key: latest
+            - name: COPERNICUS_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: ecosphere-copernicus-client-secret
+                  key: latest
+          startupProbe:
+            httpGet:
+              path: /api/v1/health/live
+              port: 3000
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 12
+          livenessProbe:
+            httpGet:
+              path: /api/v1/health/live
+              port: 3000
+            periodSeconds: 15
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /api/v1/health/ready
+              port: 3000
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3

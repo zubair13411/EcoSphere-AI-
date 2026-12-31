@@ -8,23 +8,32 @@ const MAX_BUFFER_BYTES = 25 * 1024 * 1024; // 25 MB stdout cap (handles PDF base
 const MAX_STDIN_BYTES = 18 * 1024 * 1024;
 
 export function resolveF20PythonBin(): string {
-  const configured = process.env.F20_PYTHON_BIN?.trim() || process.env.ECOSPHERE_PYTHON_BIN?.trim();
-  if (configured) return configured;
-  const venvBin = path.resolve(process.cwd(), '.ecosphere-data/f20-venv/bin/python');
-  if (fs.existsSync(venvBin)) return venvBin;
-  const dotVenvBin = path.resolve(process.cwd(), '.venv/bin/python');
-  if (fs.existsSync(dotVenvBin)) return dotVenvBin;
-  const sharedVenv = '/opt/ecosphere-py/bin/python';
-  if (fs.existsSync(sharedVenv)) return sharedVenv;
+  const candidates = [
+    process.env.PYTHON_EXECUTABLE?.trim(),
+    process.env.ECOSPHERE_PYTHON_BIN?.trim(),
+    process.env.F20_PYTHON_BIN?.trim(),
+    path.resolve(process.cwd(), '.ecosphere-data/f20-venv/bin/python'),
+    path.resolve(process.cwd(), '.venv/bin/python'),
+    '/opt/ecosphere-py/bin/python',
+  ];
+  for (const candidate of candidates) {
+    if (candidate && fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
   return 'python3';
 }
 
 export function isF20VenvPresent(): boolean {
-  const configured = process.env.F20_PYTHON_BIN?.trim() || process.env.ECOSPHERE_PYTHON_BIN?.trim();
-  if (configured) return fs.existsSync(configured);
-  if (fs.existsSync(path.resolve(process.cwd(), '.ecosphere-data/f20-venv/bin/python'))) return true;
-  if (fs.existsSync(path.resolve(process.cwd(), '.venv/bin/python'))) return true;
-  return fs.existsSync('/opt/ecosphere-py/bin/python');
+  const candidates = [
+    process.env.PYTHON_EXECUTABLE?.trim(),
+    process.env.ECOSPHERE_PYTHON_BIN?.trim(),
+    process.env.F20_PYTHON_BIN?.trim(),
+    path.resolve(process.cwd(), '.ecosphere-data/f20-venv/bin/python'),
+    path.resolve(process.cwd(), '.venv/bin/python'),
+    '/opt/ecosphere-py/bin/python',
+  ];
+  return candidates.some((candidate) => Boolean(candidate && fs.existsSync(candidate)));
 }
 
 export interface PythonCallResult<T = Record<string, unknown>> {
@@ -57,6 +66,7 @@ export async function callF20Python<T extends Record<string, unknown>>(
         maxBuffer: MAX_BUFFER_BYTES,
         env: {
           ...process.env,
+          PROJ_DATA: process.env.PROJ_DATA || '/usr/share/proj',
           PYTHONDONTWRITEBYTECODE: '1',
         },
       },

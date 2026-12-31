@@ -1,0 +1,87 @@
+# EcoSphere AI — Google Cloud Run Dedicated MQTT Ingestion Worker Manifest
+# Runs as a single-leader service (minScale=1, maxScale=1) coordinated by PostgreSQL worker_leases.
+# Replace REPLACE_* placeholders via CI/CD or deploy script. Never commit real secrets.
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: ecosphere-mqtt-worker
+  labels:
+    app.kubernetes.io/name: ecosphere-mqtt-worker
+    cloud.googleapis.com/location: asia-southeast1
+  annotations:
+    run.googleapis.com/ingress: internal
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: "1"
+        autoscaling.knative.dev/maxScale: "1"
+        run.googleapis.com/cpu-throttling: "false"
+        run.googleapis.com/cloudsql-instances: "REPLACE_PROJECT_ID:asia-southeast1:REPLACE_CLOUDSQL_INSTANCE"
+    spec:
+      serviceAccountName: ecosphere-mqtt-worker@REPLACE_PROJECT_ID.iam.gserviceaccount.com
+      containerConcurrency: 1
+      timeoutSeconds: 300
+      containers:
+        - name: ecosphere-mqtt-worker
+          image: asia-southeast1-docker.pkg.dev/REPLACE_PROJECT_ID/ecosphere/ecosphere-backend:REPLACE_IMAGE_TAG
+          command: ["npx"]
+          args: ["tsx", "src/server/mqttWorkerMain.ts"]
+          ports:
+            - name: http1
+              containerPort: 8080
+          resources:
+            limits:
+              cpu: "1"
+              memory: "1Gi"
+          env:
+            - name: NODE_ENV
+              value: "production"
+            - name: PORT
+              value: "8080"
+            - name: POSTGRES_DRIVER
+              value: "pg"
+            - name: MQTT_TOPIC_PREFIX
+              value: "ecosphere/devices/+/telemetry"
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: ecosphere-database-url
+                  key: latest
+            - name: MQTT_BROKER_URL
+              valueFrom:
+                secretKeyRef:
+                  name: ecosphere-mqtt-broker-url
+                  key: latest
+            - name: MQTT_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: ecosphere-mqtt-username
+                  key: latest
+            - name: MQTT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: ecosphere-mqtt-password
+                  key: latest
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 12
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8080
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3

@@ -11,18 +11,35 @@ import type {
   StationStatus,
 } from './iotTypes';
 
-const SECRET_KEY_PATTERN = /(token|password|passwd|secret|apikey|api_key|authorization|bearer|credential)/i;
+const SECRET_KEY_PATTERN =
+  /(device[_-]?token|access[_-]?token|refresh[_-]?token|auth[_-]?token|id[_-]?token|client[_-]?secret|private[_-]?key|api[_-]?key|token|password|passwd|pwd|secret|authorization|bearer|credential|cookie|set-cookie|signature)/i;
 
-export function redactSecrets(value: unknown): unknown {
+const PEM_BLOCK_PATTERN = /-----BEGIN [A-Z0-9 ]+-----[\s\S]*?(?:-----END [A-Z0-9 ]+-----|$)/gi;
+const BEARER_VALUE_PATTERN = /(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi;
+const JSON_KV_SECRET_PATTERN =
+  /("(?:[^"]*(?:token|password|passwd|pwd|secret|api[_-]?key|authorization|bearer|credential|private[_-]?key|cookie|signature)[^"]*)"\s*:\s*)(?:"(?:\\.|[^"\\])*"?|[^,}\]\s]+)/gi;
+const RAW_KV_SECRET_PATTERN =
+  /\b([a-zA-Z0-9_.-]*(?:token|password|passwd|pwd|secret|api[_-]?key|authorization|bearer|credential|private[_-]?key|cookie)[a-zA-Z0-9_.-]*)\s*([=:])\s*(?:"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|[^\s,;&}\]]+)/gi;
+
+function sanitizeSecretStringValue(raw: string): string {
+  if (!raw) return raw;
+  return raw
+    .replace(PEM_BLOCK_PATTERN, '[REDACTED_PRIVATE_KEY]')
+    .replace(BEARER_VALUE_PATTERN, '$1[REDACTED]');
+}
+
+export function redactSecrets(value: unknown, depth = 0): unknown {
+  if (depth > 16) return '[TRUNCATED]';
   if (value === null || value === undefined) return value;
-  if (Array.isArray(value)) return value.map(redactSecrets);
+  if (typeof value === 'string') return sanitizeSecretStringValue(value);
+  if (Array.isArray(value)) return value.map((item) => redactSecrets(item, depth + 1));
   if (typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       if (SECRET_KEY_PATTERN.test(k)) {
         out[k] = '[REDACTED]';
       } else {
-        out[k] = redactSecrets(v);
+        out[k] = redactSecrets(v, depth + 1);
       }
     }
     return out;
@@ -30,16 +47,52 @@ export function redactSecrets(value: unknown): unknown {
   return value;
 }
 
-export function redactSecretsFromJson(rawJson: string): string {
+export function redactSecretsFromJson(rawJson: string, maxLength = 2048): string {
+  if (typeof rawJson !== 'string') return '{}';
   try {
     const parsed = JSON.parse(rawJson) as unknown;
-    return JSON.stringify(redactSecrets(parsed));
+    const redacted = JSON.stringify(redactSecrets(parsed));
+    if (redacted.length <= maxLength) return redacted;
+    return JSON.stringify({
+      _redacted: true,
+      _truncated: true,
+      _originalLength: rawJson.length,
+    });
   } catch {
-    return rawJson.replace(
-      /("(?:deviceToken|token|password|secret|apiKey|authorization)"\s*:\s*)"[^"]*"/gi,
-      '$1"[REDACTED]"',
-    );
+    // Never risk persisting partial/unclosed secret values from malformed payloads.
+    let scrubbed = sanitizeSecretStringValue(rawJson);
+    scrubbed = scrubbed.replace(JSON_KV_SECRET_PATTERN, '$1"[REDACTED]"');
+    scrubbed = scrubbed.replace(RAW_KV_SECRET_PATTERN, '$1$2[REDACTED]');
+    if (SECRET_KEY_PATTERN.test(scrubbed) && !scrubbed.includes('[REDACTED]')) {
+      return JSON.stringify({
+        _malformedPayloadRedacted: true,
+        _originalLength: rawJson.length,
+      });
+    }
+    if (scrubbed.length > maxLength) {
+      return `${scrubbed.slice(0, maxLength - 24)}...[TRUNCATED_REDACTED]`;
+    }
+    return scrubbed;
   }
+}
+
+export function stripSecretKeys(payload: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(payload)) {
+    if (SECRET_KEY_PATTERN.test(k)) continue;
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      out[k] = stripSecretKeys(v as Record<string, unknown>);
+    } else if (Array.isArray(v)) {
+      out[k] = v.map((item) =>
+        item && typeof item === 'object' && !Array.isArray(item)
+          ? stripSecretKeys(item as Record<string, unknown>)
+          : item,
+      );
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
 }
 
 export function formatDurationLabel(seconds: number): string {

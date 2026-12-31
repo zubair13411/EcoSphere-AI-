@@ -1,0 +1,342 @@
+/**
+ * EcoSphere AI — PostgreSQL Schema, Repository, Lease, Outbox & SQLite Migration Tests
+ *
+ * Runs against real embedded PostgreSQL (@electric-sql/pglite) so every DDL statement,
+ * constraint, trigger, LISTEN/NOTIFY notification, and row migration executes genuinely.
+ */
+
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import test from 'node:test';
+import { ProductionPgDatabase } from './pgDatabase';
+import { PostgresCoreRepository } from './coreRepository';
+import { runSqliteToPostgresMigration } from '../../../scripts/migrate-sqlite-to-pg';
+import type {
+  EnvironmentalAlertRecord,
+  EnvironmentalDeviceRecord,
+  StoredMeasurementRecord,
+} from '../types';
+
+const SQLITE_PATH = path.resolve(process.cwd(), '.ecosphere-data', 'ecosphere-backend.sqlite');
+
+test('PostgreSQL migrations apply all 142 core + 4 infra tables idempotently', async () => {
+  const pg = new ProductionPgDatabase({ driver: 'pglite', pglitePath: ':memory:' });
+  try {
+    const first = await pg.runMigrations();
+    assert.ok(first.length >= 2, `Expected >=2 migration files, got ${first.length}`);
+    assert.ok(first.every((m) => m.appliedNow), 'First run should apply all migrations');
+
+    const second = await pg.runMigrations();
+    assert.ok(second.every((m) => !m.appliedNow), 'Second run should be idempotent');
+
+    const tables = await pg.listTables();
+    const infraTables = [
+      'ecosphere_schema_migrations',
+      'worker_leases',
+      'realtime_event_outbox',
+      'storage_object_manifest',
+    ];
+    for (const t of infraTables) {
+      assert.ok(tables.includes(t), `Missing infra table: ${t}`);
+    }
+
+    assert.ok(
+      tables.length >= 146,
+      `Expected >=146 tables (142 core + 4 infra), found ${tables.length}`,
+    );
+
+    const health = await pg.healthCheck();
+    assert.equal(health.ok, true);
+    assert.equal(health.driver, 'pglite');
+    assert.equal(health.tableCount, tables.length);
+    assert.equal(health.migrationCount, first.length);
+  } finally {
+    await pg.close();
+  }
+});
+
+test('PostgresCoreRepository supports users, devices, idempotent telemetry, rollback, redaction, and manifest', async () => {
+  const pg = new ProductionPgDatabase({ driver: 'pglite', pglitePath: ':memory:' });
+  try {
+    await pg.runMigrations();
+    const repo = new PostgresCoreRepository(pg);
+    const now = new Date().toISOString();
+
+    await repo.upsertUser({
+      uid: 'u-pg-1',
+      email: 'researcher@ecosphere.test',
+      displayName: 'PG Researcher',
+      nowIso: now,
+    });
+    const user = await repo.getUser('u-pg-1');
+    assert.equal(user?.email, 'researcher@ecosphere.test');
+
+    const device = {
+      deviceId: 'dev-pg-001',
+      deviceName: 'River Node 01',
+      deviceType: 'air_quality_node',
+      manufacturer: 'EcoSense',
+      model: 'AQ-2',
+      ownerUid: 'u-pg-1',
+      ownerDisplay: 'PG Researcher',
+      deploymentOrganization: 'EcoSphere Test Lab',
+      category: 'air',
+      mode: 'PHYSICAL',
+      stationId: null,
+      location: { lat: 23.81, lng: 90.41, precisionM: 50, label: 'Dhaka', isApproximate: true },
+      privacyMode: 'public_approximate',
+      installedAt: now,
+      operationalStatus: 'ACTIVE',
+      lastCommunicationAt: now,
+      firmwareVersion: '1.0.0',
+      calibrationStatus: 'CALIBRATED',
+      createdAt: now,
+      updatedAt: now,
+    } as unknown as EnvironmentalDeviceRecord;
+
+    await repo.saveDevice(device, 'scrypt$dummy-hash');
+    const fetchedDevice = await repo.getDeviceWithAuth('dev-pg-001');
+    assert.equal(fetchedDevice?.device.deviceId, 'dev-pg-001');
+    assert.equal(fetchedDevice?.credentialHash, 'scrypt$dummy-hash');
+
+    const measurement: StoredMeasurementRecord = {
+      id: 'm-pg-001',
+      deviceId: 'dev-pg-001',
+      measurementId: 'seq-001',
+      ownerUid: 'u-pg-1',
+      measurementType: 'PM25',
+      rawValue: 28.4,
+      unit: 'ug/m3',
+      measuredAt: now,
+      receivedAt: now,
+      validationStatus: 'VALID',
+      dataOrigin: 'FIELD_DEVICE',
+      qualityFlags: [],
+      metadata: {},
+    } as unknown as StoredMeasurementRecord;
+
+    const alert: EnvironmentalAlertRecord = {
+      id: 'alert-pg-001',
+      deviceId: 'dev-pg-001',
+      ownerUid: 'u-pg-1',
+      conditionType: 'THRESHOLD_EXCEEDED',
+      severity: 'HIGH',
+      status: 'OPEN',
+      message: 'PM2.5 elevated',
+      createdAt: now,
+      updatedAt: now,
+    } as unknown as EnvironmentalAlertRecord;
+
+    const firstIngest = await repo.ingestMeasurementTransactional(measurement, [alert]);
+    assert.equal(firstIngest.inserted, true);
+
+    const dupIngest = await repo.ingestMeasurementTransactional(
+      { ...measurement, id: 'm-pg-001-dup' },
+      [],
+    );
+    assert.equal(dupIngest.inserted, false, 'Duplicate (device_id, measurement_id) must be deduplicated');
+
+    const listed = await repo.listMeasurementsForDevice('dev-pg-001');
+    assert.equal(listed.length, 1);
+
+    // Transactional rollback check
+    await assert.rejects(async () => {
+      await pg.transaction(async (tx) => {
+        await tx.query(
+          `INSERT INTO audit_events (id, actor_uid, actor_display, action, target_type, target_id, reason, metadata_json, created_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+          ['aud-rollback', 'u-pg-1', 'Test', 'TEST', 'DEV', 'dev-pg-001', 'rollback check', '{}', now],
+        );
+        throw new Error('simulated failure');
+      });
+    });
+    const rollbackCheck = await pg.query('SELECT id FROM audit_events WHERE id = $1', ['aud-rollback']);
+    assert.equal(rollbackCheck.rowCount, 0, 'Rolled back transaction must not persist');
+
+    // Secret redaction in dead letters
+    await repo.recordDeadLetter({
+      deviceId: 'dev-pg-001',
+      measurementId: 'seq-bad',
+      reason: 'INVALID_PAYLOAD',
+      rawPayload: JSON.stringify({
+        deviceId: 'dev-pg-001',
+        deviceToken: 'super-secret-device-token',
+        nested: { apiKey: 'sk-live-secret' },
+      }),
+    });
+    const dlq = await repo.listDeadLetters(5);
+    assert.equal(dlq.length, 1);
+    assert.ok(!dlq[0].rawPayloadJson.includes('super-secret-device-token'));
+    assert.ok(!dlq[0].rawPayloadJson.includes('sk-live-secret'));
+    assert.ok(dlq[0].rawPayloadJson.includes('[REDACTED]'));
+
+    // Storage manifest roundtrip
+    await repo.recordStorageObject({
+      id: 'obj-1',
+      backend: 'gcs',
+      bucketName: 'ecosphere-staging-artifacts',
+      objectKey: 'evidence/u-pg-1/sample.pdf',
+      privacyClass: 'private',
+      contentType: 'application/pdf',
+      sizeBytes: 1024,
+      sha256: 'a'.repeat(64),
+      entityType: 'evidence',
+      entityId: 'ev-1',
+      ownerUid: 'u-pg-1',
+      metadata: { source: 'test' },
+    });
+    const obj = await repo.getStorageObject('gcs', 'evidence/u-pg-1/sample.pdf');
+    assert.equal(obj?.bucketName, 'ecosphere-staging-artifacts');
+    assert.equal(obj?.sizeBytes, 1024);
+  } finally {
+    await pg.close();
+  }
+});
+
+test('Distributed worker_leases prevent split-brain MQTT workers', async () => {
+  const pg = new ProductionPgDatabase({ driver: 'pglite', pglitePath: ':memory:' });
+  try {
+    await pg.runMigrations();
+
+    const leaseA = await pg.acquireWorkerLease('mqtt-ingestor', 'worker-a', 30);
+    assert.ok(leaseA, 'Worker A should acquire lease');
+    assert.equal(leaseA.holderId, 'worker-a');
+
+    const leaseB = await pg.acquireWorkerLease('mqtt-ingestor', 'worker-b', 30);
+    assert.equal(leaseB, null, 'Worker B must be rejected while A holds active lease');
+
+    const renewed = await pg.renewWorkerLease('mqtt-ingestor', 'worker-a', 45);
+    assert.equal(renewed, true);
+
+    const wrongRenew = await pg.renewWorkerLease('mqtt-ingestor', 'worker-b', 45);
+    assert.equal(wrongRenew, false);
+
+    const released = await pg.releaseWorkerLease('mqtt-ingestor', 'worker-a');
+    assert.equal(released, true);
+
+    const leaseBAfter = await pg.acquireWorkerLease('mqtt-ingestor', 'worker-b', 30);
+    assert.ok(leaseBAfter, 'Worker B should acquire lease after A releases');
+    assert.equal(leaseBAfter.holderId, 'worker-b');
+  } finally {
+    await pg.close();
+  }
+});
+
+test('realtime_event_outbox triggers PostgreSQL LISTEN/NOTIFY after commit', async () => {
+  const pg = new ProductionPgDatabase({ driver: 'pglite', pglitePath: ':memory:' });
+  try {
+    await pg.runMigrations();
+
+    const received: Array<{ eventId?: number; eventType?: string; deviceId?: string | null }> = [];
+    const unsubscribe = await pg.subscribeRealtimeNotifications((msg) => {
+      received.push(msg);
+    });
+
+    const published = await pg.publishRealtimeEvent(
+      'telemetry:ingested',
+      { deviceId: 'dev-notify', value: 42 },
+      'dev-notify',
+    );
+
+    // Give embedded PGlite notification pump a brief tick
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    assert.ok(published.eventId >= 1);
+    assert.ok(received.length >= 1, 'Expected at least one LISTEN/NOTIFY payload');
+    assert.equal(received[0].eventType, 'telemetry:ingested');
+    assert.equal(received[0].deviceId, 'dev-notify');
+
+    const replay = await pg.listRealtimeEventsSince(0, 10);
+    assert.equal(replay.length, 1);
+    assert.equal(replay[0].eventId, published.eventId);
+
+    await unsubscribe();
+  } finally {
+    await pg.close();
+  }
+});
+
+test('runSqliteToPostgresMigration copies real EcoSphere SQLite DB into PostgreSQL idempotently', async () => {
+  const dryPg = new ProductionPgDatabase({ driver: 'pglite', pglitePath: ':memory:' });
+  const livePg = new ProductionPgDatabase({ driver: 'pglite', pglitePath: ':memory:' });
+  try {
+    const dryReport = await runSqliteToPostgresMigration({
+      sourcePath: SQLITE_PATH,
+      targetPg: dryPg,
+      dryRun: true,
+    });
+    assert.equal(dryReport.ok, true);
+    assert.equal(dryReport.dryRun, true);
+    assert.ok(dryReport.totalTables >= 142, `Expected >=142 tables in SQLite, got ${dryReport.totalTables}`);
+    assert.ok(dryReport.totalSourceRows > 0, 'Expected seeded rows in SQLite');
+
+    const firstCopy = await runSqliteToPostgresMigration({
+      sourcePath: SQLITE_PATH,
+      targetPg: livePg,
+      dryRun: false,
+    });
+    assert.equal(
+      firstCopy.ok,
+      true,
+      `Migration mismatches: ${firstCopy.mismatchedTables.join(', ')}`,
+    );
+    assert.equal(firstCopy.totalTargetRows, firstCopy.totalSourceRows);
+    assert.equal(firstCopy.mismatchedTables.length, 0);
+
+    // Idempotent second run must not duplicate rows or fail
+    const secondCopy = await runSqliteToPostgresMigration({
+      sourcePath: SQLITE_PATH,
+      targetPg: livePg,
+      dryRun: false,
+    });
+    assert.equal(secondCopy.ok, true);
+    assert.equal(secondCopy.totalTargetRows, firstCopy.totalSourceRows);
+    assert.ok(
+      secondCopy.tables.every((t) => t.insertedRows === 0),
+      'Second run should insert 0 duplicate rows',
+    );
+  } finally {
+    await dryPg.close();
+    await livePg.close();
+  }
+});
+
+test('PostgresRealtimeEventBus delivers published telemetry events via LISTEN/NOTIFY outbox', async () => {
+  const { PostgresRealtimeEventBus } = await import('../realtimeEventBus');
+  const pg = new ProductionPgDatabase({ driver: 'pglite', pglitePath: ':memory:' });
+  try {
+    await pg.runMigrations();
+    const bus = new PostgresRealtimeEventBus(pg);
+    await bus.start();
+
+    const received: Array<{ eventType: string; deviceId: string | null }> = [];
+    const unsub = bus.subscribe((evt) => {
+      received.push({ eventType: evt.eventType, deviceId: evt.deviceId });
+    });
+
+    await bus.publish({
+      eventType: 'telemetry:ingested',
+      deviceId: 'dev-bus-01',
+      measurement: {
+        id: 'm-bus-1',
+        deviceId: 'dev-bus-01',
+        measurementId: 'seq-bus-1',
+        ownerUid: 'u-1',
+        measurementType: 'PM25',
+      } as unknown as StoredMeasurementRecord,
+      alerts: [],
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    await bus.drainOutbox();
+
+    assert.equal(received.length, 1);
+    assert.equal(received[0].eventType, 'telemetry:ingested');
+    assert.equal(received[0].deviceId, 'dev-bus-01');
+
+    unsub();
+    await bus.close();
+  } finally {
+    await pg.close();
+  }
+});

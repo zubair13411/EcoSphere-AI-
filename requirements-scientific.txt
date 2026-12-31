@@ -1,0 +1,15 @@
+# EcoSphere AI — Unified Python 3.11 Scientific Runtime Requirements
+# Covers F06 Digital Twin (EPA SWMM + optional DEM raster validation),
+# F07 Impact / BACI Statistical Engine, and F20 Deployment Blueprints.
+
+# F20 Geospatial + Template + PDF engine requirements
+-r scripts/f20_engine/requirements.txt
+
+# F06 Digital Twin & F07 BACI Statistical Engine requirements
+numpy>=1.26,<3.0
+pandas>=2.2,<3.0
+scipy>=1.13,<2.0
+pyswmm>=2.0,<3.0
+swmm-toolkit>=0.15,<1.0
+# Optional DEM validation in src/server/digitalTwin/python/spatial_validator.py
+rasterio>=1.3.10,<2.0

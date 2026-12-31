@@ -1,0 +1,162 @@
+name: EcoSphere AI Production CI/CD
+
+on:
+  pull_request:
+    branches: [main, staging]
+  push:
+    branches: [main, staging]
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  NODE_VERSION: "22"
+  GCP_REGION: "asia-southeast1"
+  ARTIFACT_REGISTRY_REPO: "ecosphere"
+  BACKEND_SERVICE: "ecosphere-backend"
+  WORKER_SERVICE: "ecosphere-mqtt-worker"
+
+jobs:
+  verify-code:
+    name: Type Check, Build & Unit/Security Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies (lockfile-aware)
+        run: |
+          if [ -f bun.lock ] || [ -f bun.lockb ]; then
+            bun install --frozen-lockfile || bun install
+          elif [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: TypeScript type check
+        run: npm run lint
+
+      - name: Vite production build
+        run: npm run build
+
+      - name: Run Node/TS, Security, MQTT, API, PostgreSQL & Storage tests
+        run: |
+          npx tsx --test \
+            src/server/backend.test.ts \
+            src/server/iot/iot.test.ts \
+            src/server/phase01.test.ts \
+            src/server/mqttSecurity.test.ts \
+            src/server/phase95.test.ts \
+            src/server/postgres/postgres.test.ts \
+            src/server/storage/objectStorage.test.ts \
+            src/services/apiClient.test.ts \
+            src/server/demo/demo.test.ts \
+            src/features/dashboard/dashboardLogic.test.ts \
+            src/server/collaboration/collaborationPolicies.test.ts
+
+  verify-postgres-service:
+    name: Real PostgreSQL 16 Migration Verification
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: ecosphere
+          POSTGRES_PASSWORD: ci_ephemeral_password
+          POSTGRES_DB: ecosphere_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://ecosphere:ci_ephemeral_password@127.0.0.1:5432/ecosphere_ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+      - name: Apply & verify PostgreSQL migrations twice (idempotency)
+        run: |
+          npx tsx -e "
+            import { ProductionPgDatabase } from './src/server/postgres/pgDatabase';
+            const pg = new ProductionPgDatabase();
+            const first = await pg.runMigrations();
+            const second = await pg.runMigrations();
+            const tables = await pg.listTables();
+            console.log({ first: first.length, secondAllSkipped: second.every(m => !m.appliedNow), tables: tables.length });
+            if (tables.length < 146) throw new Error('Expected >=146 tables, got ' + tables.length);
+            if (!second.every(m => !m.appliedNow)) throw new Error('Second migration run was not idempotent');
+            await pg.close();
+          "
+
+  verify-container:
+    name: Docker Build & Python 3.11 Scientific Smoke Tests
+    runs-on: ubuntu-latest
+    needs: [verify-code]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build production container & run runtime smoke tests
+        run: bash scripts/verify-production-container.sh
+
+  deploy-staging:
+    name: Deploy Staging (Cloud Run via Workload Identity)
+    runs-on: ubuntu-latest
+    needs: [verify-code, verify-postgres-service, verify-container]
+    if: github.ref == 'refs/heads/staging' && github.event_name == 'push'
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud (Workload Identity Federation)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_DEPLOY_SERVICE_ACCOUNT }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Configure Docker for Artifact Registry
+        run: gcloud auth configure-docker "${GCP_REGION}-docker.pkg.dev" --quiet
+
+      - name: Build and push immutable image tag
+        env:
+          IMAGE: "${{ env.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ env.ARTIFACT_REGISTRY_REPO }}/${{ env.BACKEND_SERVICE }}:${{ github.sha }}"
+        run: |
+          docker build -t "${IMAGE}" .
+          docker push "${IMAGE}"
+
+      - name: Deploy API service (ecosphere-backend)
+        env:
+          IMAGE: "${{ env.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ env.ARTIFACT_REGISTRY_REPO }}/${{ env.BACKEND_SERVICE }}:${{ github.sha }}"
+        run: |
+          sed -e "s|REPLACE_PROJECT_ID|${{ vars.GCP_PROJECT_ID }}|g" \
+              -e "s|REPLACE_CLOUDSQL_INSTANCE|${{ vars.CLOUDSQL_INSTANCE_NAME }}|g" \
+              -e "s|REPLACE_GCS_BUCKET_NAME|${{ vars.GCS_BUCKET_NAME }}|g" \
+              -e "s|REPLACE_IMAGE_TAG|${{ github.sha }}|g" \
+              deploy/cloudrun/ecosphere-backend.yaml > /tmp/ecosphere-backend.yaml
+          gcloud run services replace /tmp/ecosphere-backend.yaml --region "${GCP_REGION}"
+
+      - name: Deploy MQTT worker service (ecosphere-mqtt-worker)
+        env:
+          IMAGE: "${{ env.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ env.ARTIFACT_REGISTRY_REPO }}/${{ env.BACKEND_SERVICE }}:${{ github.sha }}"
+        run: |
+          sed -e "s|REPLACE_PROJECT_ID|${{ vars.GCP_PROJECT_ID }}|g" \
+              -e "s|REPLACE_CLOUDSQL_INSTANCE|${{ vars.CLOUDSQL_INSTANCE_NAME }}|g" \
+              -e "s|REPLACE_IMAGE_TAG|${{ github.sha }}|g" \
+              deploy/cloudrun/ecosphere-mqtt-worker.yaml > /tmp/ecosphere-mqtt-worker.yaml
+          gcloud run services replace /tmp/ecosphere-mqtt-worker.yaml --region "${GCP_REGION}"
