@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import type { RequestHandler } from 'express';
 import type { BackendDatabase } from './db';
@@ -28,11 +29,15 @@ export interface SqliteSnapshotStatus {
   lastUploadedAt: string | null;
   lastError: string | null;
   flushCount: number;
+  artifactArchiveAvailable: boolean;
+  artifactArchiveSha256: string | null;
+  artifactArchiveSizeBytes: number;
 }
 
 export interface SqliteSnapshotPersistenceOptions {
   objectKey?: string;
   maxSnapshotBytes?: number;
+  maxArtifactArchiveBytes?: number;
 }
 
 function assertSqliteHeader(bytes: Buffer): void {
@@ -125,6 +130,11 @@ export async function restoreSqliteSnapshotBeforeOpen(
 export class SqliteSnapshotPersistence {
   private readonly objectKey: string;
   private readonly maxSnapshotBytes: number;
+  private readonly maxArtifactArchiveBytes: number;
+  private readonly artifactArchiveKey: string;
+  private readonly artifactDirectories: Array<{ name: string; directory: string }>;
+  private artifactArchiveSha256: string | null = null;
+  private artifactArchiveSizeBytes = 0;
   private flushTail: Promise<void> = Promise.resolve();
   private lastSha256: string | null = null;
   private lastSizeBytes = 0;
@@ -139,18 +149,40 @@ export class SqliteSnapshotPersistence {
   ) {
     this.objectKey = options.objectKey ?? process.env.NEON_SQLITE_SNAPSHOT_KEY ?? DEFAULT_SQLITE_SNAPSHOT_KEY;
     this.maxSnapshotBytes = options.maxSnapshotBytes ?? Number(process.env.SQLITE_SNAPSHOT_MAX_BYTES || 268435456);
+    this.maxArtifactArchiveBytes = options.maxArtifactArchiveBytes ?? Number(process.env.SQLITE_ARTIFACT_ARCHIVE_MAX_BYTES || 268435456);
+    this.artifactArchiveKey = 'system/artifacts/ecosphere-artifacts.tar.gz';
+    this.artifactDirectories = [
+      { name: 'evidence-objects', directory: db.evidenceDir },
+      { name: 'satellite-artifacts', directory: db.satelliteArtifactsDir },
+      { name: 'hydrology-artifacts', directory: db.hydrologyArtifactsDir },
+      { name: 'science-artifacts', directory: db.scienceArtifactsDir },
+      { name: 'digital-twin-artifacts', directory: db.digitalTwinArtifactsDir },
+      { name: 'impact-artifacts', directory: db.impactArtifactsDir },
+      { name: 'ledger-artifacts', directory: db.ledgerArtifactsDir },
+      { name: 'ledger-checkpoints', directory: db.ledgerCheckpointsDir },
+      { name: 'soil-artifacts', directory: db.soilArtifactsDir },
+    ];
     if (!Number.isFinite(this.maxSnapshotBytes) || this.maxSnapshotBytes < 1024) {
       throw new Error('SQLITE_SNAPSHOT_CONFIGURATION_ERROR: SQLITE_SNAPSHOT_MAX_BYTES must be at least 1024 bytes.');
+    }
+    if (!Number.isFinite(this.maxArtifactArchiveBytes) || this.maxArtifactArchiveBytes < 1024) {
+      throw new Error('SQLITE_SNAPSHOT_CONFIGURATION_ERROR: SQLITE_ARTIFACT_ARCHIVE_MAX_BYTES must be at least 1024 bytes.');
     }
   }
 
   async initialize(): Promise<void> {
-    const existing = await this.storage.headObject(this.objectKey);
+    const [existing, existingArtifacts] = await Promise.all([
+      this.storage.headObject(this.objectKey),
+      this.storage.headObject(this.artifactArchiveKey),
+    ]);
     if (existing) {
       this.lastSha256 = existing.sha256 || null;
       this.lastSizeBytes = existing.sizeBytes;
       this.lastUploadedAt = existing.uploadedAt;
       this.lastError = null;
+      if (existingArtifacts) {
+        await this.restoreArtifactArchive();
+      }
       return;
     }
     await this.flush();
@@ -162,13 +194,120 @@ export class SqliteSnapshotPersistence {
     return await operation;
   }
 
+  private createArtifactArchive(targetPath: string): { sha256: string; sizeBytes: number } {
+    const existingDirectories = this.artifactDirectories.filter((entry) => fs.existsSync(entry.directory));
+    for (const entry of existingDirectories) this.assertNoSymlinks(entry.directory);
+    const args = [
+      '--create',
+      '--gzip',
+      '--file',
+      targetPath,
+      '--directory',
+      path.resolve(this.db.storageDir),
+      '--sort=name',
+      '--mtime=@0',
+      '--owner=0',
+      '--group=0',
+      '--numeric-owner',
+      '--no-recursion',
+      ...existingDirectories.map((entry) => entry.name),
+    ];
+    // --no-recursion prevents the intended tree from being archived; omit it so
+    // tar includes the verified directory contents recursively.
+    const filteredArgs = args.filter((arg) => arg !== '--no-recursion');
+    execFileSync('tar', filteredArgs, { stdio: 'pipe' });
+    const bytes = fs.readFileSync(targetPath);
+    if (bytes.byteLength > this.maxArtifactArchiveBytes) {
+      throw new Error(`SQLITE_ARTIFACT_ARCHIVE_TOO_LARGE: ${bytes.byteLength} bytes exceeds configured maximum ${this.maxArtifactArchiveBytes}.`);
+    }
+    return { sha256: computeSha256(bytes), sizeBytes: bytes.byteLength };
+  }
+
+  private assertNoSymlinks(root: string): void {
+    const visit = (directory: string) => {
+      for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+        const full = path.join(directory, entry.name);
+        const stat = fs.lstatSync(full);
+        if (stat.isSymbolicLink()) {
+          throw new Error('SQLITE_ARTIFACT_ARCHIVE_UNSAFE: Symbolic links are not allowed in durable artifact directories.');
+        }
+        if (stat.isDirectory()) visit(full);
+        else if (!stat.isFile()) {
+          throw new Error('SQLITE_ARTIFACT_ARCHIVE_UNSAFE: Only regular files and directories may be snapshotted.');
+        }
+      }
+    };
+    if (fs.existsSync(root)) visit(root);
+  }
+
+  private async restoreArtifactArchive(): Promise<void> {
+    const objectInfo = await this.storage.headObject(this.artifactArchiveKey);
+    if (!objectInfo) {
+      throw new Error('SQLITE_ARTIFACT_ARCHIVE_MISSING: Database snapshot exists but durable artifact archive is missing.');
+    }
+    const bytes = await this.storage.getObject(this.artifactArchiveKey);
+    if (objectInfo.sizeBytes > 0 && bytes.byteLength !== objectInfo.sizeBytes) {
+      throw new Error('SQLITE_ARTIFACT_ARCHIVE_INVALID: Byte length does not match object manifest.');
+    }
+    const sha256 = computeSha256(bytes);
+    if (!objectInfo.sha256 || objectInfo.sha256 !== sha256) {
+      throw new Error('SQLITE_ARTIFACT_ARCHIVE_INVALID: SHA-256 checksum mismatch.');
+    }
+
+    const archivePath = path.join(os.tmpdir(), `ecosphere-artifacts-restore-${crypto.randomUUID()}.tar.gz`);
+    try {
+      fs.writeFileSync(archivePath, bytes, { mode: 0o600 });
+      const allowedRoots = new Set(this.artifactDirectories.map((entry) => entry.name));
+      const listing = execFileSync('tar', ['--list', '--gzip', '--file', archivePath], { encoding: 'utf8' });
+      for (const rawName of listing.split('\n').filter(Boolean)) {
+        const name = rawName.replace(/\\/g, '/');
+        const segments = name.split('/').filter(Boolean);
+        if (
+          name.startsWith('/') ||
+          segments.includes('..') ||
+          segments.includes('.') ||
+          !allowedRoots.has(segments[0] ?? '')
+        ) {
+          throw new Error('SQLITE_ARTIFACT_ARCHIVE_UNSAFE: Archive contains an unsafe or unexpected path.');
+        }
+      }
+      for (const entry of this.artifactDirectories) fs.mkdirSync(entry.directory, { recursive: true });
+      execFileSync('tar', ['--extract', '--gzip', '--file', archivePath, '--directory', path.resolve(this.db.storageDir), '--no-same-owner', '--no-same-permissions'], { stdio: 'pipe' });
+      this.artifactArchiveSha256 = sha256;
+      this.artifactArchiveSizeBytes = bytes.byteLength;
+    } finally {
+      if (fs.existsSync(archivePath)) fs.rmSync(archivePath, { force: true });
+    }
+  }
+
   private async performFlush(): Promise<SqliteSnapshotStatus> {
     if (this.db.dbPath === ':memory:') {
       throw new Error('SQLITE_SNAPSHOT_UNAVAILABLE: In-memory databases cannot be snapshotted for durable production use.');
     }
 
     const backupPath = path.join(os.tmpdir(), `ecosphere-snapshot-${crypto.randomUUID()}.sqlite`);
+    const artifactArchivePath = path.join(os.tmpdir(), `ecosphere-artifacts-${crypto.randomUUID()}.tar.gz`);
     try {
+      const artifactArchive = this.createArtifactArchive(artifactArchivePath);
+      const artifactBytes = fs.readFileSync(artifactArchivePath);
+      const artifactObject = await this.storage.putObject({
+        key: this.artifactArchiveKey,
+        body: artifactBytes,
+        contentType: 'application/gzip',
+        privacyClass: 'private',
+        maxBytes: this.maxArtifactArchiveBytes,
+        metadata: {
+          source: 'ecosphere-backend-artifacts',
+          sha256: artifactArchive.sha256,
+          sizeBytes: String(artifactArchive.sizeBytes),
+        },
+      });
+      if (artifactObject.sha256 !== artifactArchive.sha256 || artifactObject.sizeBytes !== artifactArchive.sizeBytes) {
+        throw new Error('SQLITE_ARTIFACT_ARCHIVE_INVALID: Uploaded artifact archive manifest mismatch.');
+      }
+      this.artifactArchiveSha256 = artifactArchive.sha256;
+      this.artifactArchiveSizeBytes = artifactArchive.sizeBytes;
+
       const backup = this.db.createHotBackup(backupPath);
       if (!backup.integrityOk) {
         throw new Error('SQLITE_SNAPSHOT_INVALID: Local SQLite backup failed integrity_check.');
@@ -211,20 +350,26 @@ export class SqliteSnapshotPersistence {
       throw error;
     } finally {
       if (fs.existsSync(backupPath)) fs.rmSync(backupPath, { force: true });
+      if (fs.existsSync(artifactArchivePath)) fs.rmSync(artifactArchivePath, { force: true });
     }
   }
 
   async checkHealth(): Promise<boolean> {
     try {
       if (this.storage.checkHealth && !(await this.storage.checkHealth())) return false;
-      const existing = await this.storage.headObject(this.objectKey);
-      if (!existing) return false;
+      const [existing, artifacts] = await Promise.all([
+        this.storage.headObject(this.objectKey),
+        this.storage.headObject(this.artifactArchiveKey),
+      ]);
+      if (!existing || !artifacts) return false;
       if (!existing.sha256 || existing.sha256 !== this.lastSha256) {
         this.lastSha256 = existing.sha256 || null;
         this.lastSizeBytes = existing.sizeBytes;
         this.lastUploadedAt = existing.uploadedAt;
       }
-      return this.lastSha256 !== null;
+      this.artifactArchiveSha256 = artifacts.sha256 || null;
+      this.artifactArchiveSizeBytes = artifacts.sizeBytes;
+      return this.lastSha256 !== null && this.artifactArchiveSha256 !== null;
     } catch (error) {
       this.lastError = error instanceof Error ? error.message : String(error);
       return false;
@@ -243,6 +388,9 @@ export class SqliteSnapshotPersistence {
       lastUploadedAt: this.lastUploadedAt,
       lastError: this.lastError,
       flushCount: this.flushCount,
+      artifactArchiveAvailable: Boolean(this.artifactArchiveSha256),
+      artifactArchiveSha256: this.artifactArchiveSha256,
+      artifactArchiveSizeBytes: this.artifactArchiveSizeBytes,
     };
   }
 }
