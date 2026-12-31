@@ -12,6 +12,7 @@ import {
   Panel,
 } from '../../components/ui';
 import { defaultDemoRepository } from '../../data/demo/demoRepository';
+import { apiRequest } from '../../services/apiClient';
 import { formatTimestampPair } from '../../data/provenance';
 import type { NotificationRecord } from '../../data/types';
 import {
@@ -23,8 +24,10 @@ import type { ReportViewerContext } from './reportLifecycle';
 import { defaultReportService } from './reportService';
 
 export const NotificationsPage: React.FC<{ routeMeta: RouteMeta }> = ({ routeMeta }) => {
-  const { isAuthenticated, personaKey, roles, profile, settings } = useAuth();
+  const { isAuthenticated, isDemoMode, personaKey, roles, profile, settings } = useAuth();
   const [demoNotifs, setDemoNotifs] = useState<NotificationRecord[]>([]);
+  const [cloudNotifs, setCloudNotifs] = useState<NotificationRecord[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [readIds, setReadIds] = useState<string[]>(() => getReadNotificationIds(personaKey));
   const [revision, setRevision] = useState(0);
 
@@ -43,44 +46,123 @@ export const NotificationsPage: React.FC<{ routeMeta: RouteMeta }> = ({ routeMet
   }, [personaKey]);
 
   useEffect(() => {
-    void defaultDemoRepository.getNotifications().then(setDemoNotifs).catch(() => {});
-    const unsub = defaultReportService.subscribe(() => setRevision((r) => r + 1));
-    return unsub;
-  }, []);
+    let active = true;
+    const loadNotifications = async () => {
+      setLoadError(null);
+      if (isDemoMode) {
+        try {
+          const records = await defaultDemoRepository.getNotifications();
+          if (active) setDemoNotifs(records);
+        } catch {
+          if (active) setLoadError('Sample notifications could not be loaded.');
+        }
+        return;
+      }
+
+      const result = await apiRequest<{
+        ok: boolean;
+        notifications: Array<{
+          id: string;
+          type: 'verification' | 'station' | 'intervention' | 'system' | 'report' | 'alert';
+          title: string;
+          summary: string;
+          link: string;
+          createdAt: string;
+          readAt: string | null;
+        }>;
+      }>('/notifications', { requireAuth: true });
+      if (!active) return;
+      if (!result.ok || !result.data) {
+        setCloudNotifs([]);
+        setLoadError(result.error?.message || 'Live notifications are unavailable.');
+        return;
+      }
+      setCloudNotifs(result.data.notifications.map((notification) => ({
+        id: notification.id,
+        type: notification.type === 'alert' ? 'system' : notification.type,
+        title: notification.title,
+        summary: notification.summary,
+        link: notification.link,
+        createdAt: notification.createdAt,
+        readAt: notification.readAt ?? undefined,
+        isDemo: false,
+      })));
+    };
+
+    void loadNotifications();
+    const unsub = isDemoMode
+      ? defaultReportService.subscribe(() => setRevision((r) => r + 1))
+      : () => {};
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [isDemoMode, isAuthenticated]);
 
   const notifications = useMemo(() => {
+    if (!isDemoMode) {
+      return cloudNotifs.map((notification) => ({
+        ...notification,
+        isRead: Boolean(notification.readAt),
+      })).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    }
+
     const localReportNotifs = defaultReportService.listNotificationsForViewer(viewer);
-    const localIds = new Set(localReportNotifs.map((n) => n.id));
+    const localIds = new Set(localReportNotifs.map((notification) => notification.id));
     const mergedDemo = demoNotifs
-      .filter((d) => !localIds.has(d.id))
-      .map((d) => ({
-        ...d,
-        isRead: Boolean(d.readAt) || readIds.includes(d.id),
+      .filter((notification) => !localIds.has(notification.id))
+      .map((notification) => ({
+        ...notification,
+        isRead: Boolean(notification.readAt) || readIds.includes(notification.id),
       }));
     return [...localReportNotifs, ...mergedDemo].sort(
       (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
     );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewer, demoNotifs, readIds, revision]);
+  }, [isDemoMode, cloudNotifs, viewer, demoNotifs, readIds, revision]);
 
   const unreadCount = notifications.filter((n) => !n.isRead).length;
 
-  const handleMarkRead = (id: string, isReportNotif: boolean) => {
-    if (isReportNotif) {
-      defaultReportService.markNotificationRead(id);
+  const handleMarkRead = async (id: string) => {
+    if (isDemoMode) {
+      const notification = notifications.find((item) => item.id === id);
+      if (notification?.eventKey) defaultReportService.markNotificationRead(id);
+      else setReadIds(markNotificationReadLocal(personaKey, id));
+      return;
+    }
+    const result = await apiRequest<{ ok: boolean }>(`/notifications/${encodeURIComponent(id)}/read`, {
+      method: 'POST',
+      requireAuth: true,
+    });
+    if (result.ok) {
+      setCloudNotifs((current) => current.map((item) => item.id === id
+        ? { ...item, readAt: new Date().toISOString() }
+        : item));
     } else {
-      setReadIds(markNotificationReadLocal(personaKey, id));
+      setLoadError(result.error?.message || 'Could not mark notification as read.');
     }
   };
 
-  const handleMarkAllRead = () => {
-    defaultReportService.markAllNotificationsRead(viewer);
-    setReadIds(
-      markAllNotificationsReadLocal(
-        personaKey,
-        notifications.map((n) => n.id),
-      ),
-    );
+  const handleMarkAllRead = async () => {
+    if (isDemoMode) {
+      defaultReportService.markAllNotificationsRead(viewer);
+      setReadIds(markAllNotificationsReadLocal(personaKey, notifications.map((item) => item.id)));
+      return;
+    }
+    const unread = cloudNotifs.filter((item) => !item.readAt);
+    const results = await Promise.all(unread.map((item) =>
+      apiRequest<{ ok: boolean }>(`/notifications/${encodeURIComponent(item.id)}/read`, {
+        method: 'POST',
+        requireAuth: true,
+      }),
+    ));
+    const failed = results.some((result) => !result.ok);
+    if (failed) {
+      setLoadError('Some notifications could not be marked as read. Please retry.');
+    }
+    const completed = new Set(unread.filter((item, index) => results[index].ok).map((item) => item.id));
+    setCloudNotifs((current) => current.map((item) =>
+      completed.has(item.id) ? { ...item, readAt: new Date().toISOString() } : item,
+    ));
   };
 
   return (
@@ -134,7 +216,6 @@ export const NotificationsPage: React.FC<{ routeMeta: RouteMeta }> = ({ routeMet
               <div className="divide-y divide-[var(--color-border-subtle)]">
                 {notifications.map((n) => {
                   const ts = formatTimestampPair(n.createdAt);
-                  const isReportNotif = Boolean(n.eventKey);
                   return (
                     <div
                       key={n.id}
@@ -172,7 +253,7 @@ export const NotificationsPage: React.FC<{ routeMeta: RouteMeta }> = ({ routeMet
                             type="button"
                             size="sm"
                             variant="tertiary"
-                            onClick={() => handleMarkRead(n.id, isReportNotif)}
+                            onClick={() => void handleMarkRead(n.id)}
                           >
                             Mark read
                           </Button>
@@ -180,7 +261,7 @@ export const NotificationsPage: React.FC<{ routeMeta: RouteMeta }> = ({ routeMet
                         <Link
                           to={n.link}
                           onClick={() => {
-                            if (!n.isRead) handleMarkRead(n.id, isReportNotif);
+                            if (!n.isRead) void handleMarkRead(n.id);
                           }}
                         >
                           <Button type="button" size="sm" variant="secondary">
