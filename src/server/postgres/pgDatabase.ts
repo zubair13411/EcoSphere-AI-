@@ -346,6 +346,47 @@ export class ProductionPgDatabase implements PgQueryable {
     return results;
   }
 
+  /**
+   * Read-only production startup check for deployments where migrations are applied
+   * separately with an owner credential and the app uses a least-privilege role.
+   * Verifies every checked-in migration file exists in the DB tracker with its exact checksum.
+   */
+  async verifyMigrations(): Promise<AppliedMigrationInfo[]> {
+    if (!fs.existsSync(this.migrationsDir)) {
+      throw new Error(`PostgreSQL migrations directory missing: ${this.migrationsDir}`);
+    }
+
+    const appliedRows = await this.query<{ version: string; checksum_sha256: string }>(
+      'SELECT version, checksum_sha256 FROM ecosphere_schema_migrations ORDER BY version',
+    );
+    const appliedMap = new Map(appliedRows.rows.map((row) => [row.version, row.checksum_sha256]));
+    const files = fs
+      .readdirSync(this.migrationsDir)
+      .filter((file) => file.endsWith('.sql'))
+      .sort();
+
+    const results: AppliedMigrationInfo[] = [];
+    for (const file of files) {
+      const sql = fs.readFileSync(path.join(this.migrationsDir, file), 'utf8');
+      const checksum = crypto.createHash('sha256').update(sql, 'utf8').digest('hex');
+      const appliedChecksum = appliedMap.get(file);
+      if (!appliedChecksum) {
+        throw new Error(`PostgreSQL migration is missing: ${file}. Apply migrations before starting the service.`);
+      }
+      if (appliedChecksum !== checksum) {
+        throw new Error(`PostgreSQL migration checksum mismatch for ${file}; refusing startup.`);
+      }
+      results.push({ version: file, checksumSha256: checksum, appliedNow: false });
+    }
+
+    const unexpected = [...appliedMap.keys()].filter((version) => !files.includes(version));
+    if (unexpected.length > 0) {
+      throw new Error(`PostgreSQL contains migrations not present in this build: ${unexpected.join(', ')}`);
+    }
+
+    return results;
+  }
+
   async listTables(): Promise<string[]> {
     const res = await this.query<{ table_name: string }>(
       `SELECT table_name
