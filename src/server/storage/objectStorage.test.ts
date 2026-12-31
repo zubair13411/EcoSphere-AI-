@@ -244,9 +244,9 @@ test('NeonObjectStorageAdapter signs path-style S3 requests and round-trips priv
               headers: {
                 'content-type': entry.headers['content-type'],
                 'content-length': String(entry.bytes.length),
-                'x-amz-meta-ecosphere-sha256': entry.headers['x-amz-meta-ecospheresha256'],
-                'x-amz-meta-ecosphere-privacy-class': entry.headers['x-amz-meta-ecosphereprivacyclass'],
-                'x-amz-meta-ecosphere-uploaded-at': entry.headers['x-amz-meta-ecosphereuploadedat'],
+                'x-amz-meta-ecospheresha256': entry.headers['x-amz-meta-ecospheresha256'],
+                'x-amz-meta-ecosphereprivacyclass': entry.headers['x-amz-meta-ecosphereprivacyclass'],
+                'x-amz-meta-ecosphereuploadedat': entry.headers['x-amz-meta-ecosphereuploadedat'],
               },
             })
           : new Response(null, { status: 404 });
