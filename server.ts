@@ -152,29 +152,25 @@ async function bootstrap() {
 
   const mqttWorker = new TelemetryIngestionWorker(
     db,
-    (measurement: StoredMeasurementRecord, alerts: EnvironmentalAlertRecord[]) => {
-      void (async () => {
-        if (pgCore) {
-          await pgCore.ingestMeasurementTransactional(measurement, alerts);
-        } else {
-          await eventBus.publish({
-            eventType: 'telemetry:ingested',
-            deviceId: measurement.deviceId,
-            measurement,
-            alerts,
-          });
-        }
-        // MQTT writes are acknowledged only after the Neon snapshot is durable.
+    async (measurement: StoredMeasurementRecord, alerts: EnvironmentalAlertRecord[]) => {
+      if (pgCore) {
+        await pgCore.ingestMeasurementTransactional(measurement, alerts);
+      } else {
+        await eventBus.publish({
+          eventType: 'telemetry:ingested',
+          deviceId: measurement.deviceId,
+          measurement,
+          alerts,
+        });
+      }
+    },
+    {
+      // MQTT.js does not finish inbound packet processing until handleMessage's
+      // callback runs. Flush every handled message (including dead letters)
+      // before that callback so failed persistence causes broker redelivery.
+      onMessageProcessed: async () => {
         if (sqliteSnapshots) await sqliteSnapshots.flush();
-      })().catch((error: unknown) => {
-        console.error(
-          JSON.stringify({
-            event: 'telemetry_persistence_failed',
-            deviceId: measurement.deviceId,
-            message: error instanceof Error ? error.message : 'Unknown telemetry persistence error',
-          }),
-        );
-      });
+      },
     },
   );
   wsController = attachTelemetryWebSocketServer({
