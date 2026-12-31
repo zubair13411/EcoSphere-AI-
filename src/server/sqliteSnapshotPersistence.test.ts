@@ -58,7 +58,7 @@ test('SQLite snapshot is uploaded, verified, restored, and preserves all existin
   try {
     const row = restartedDb.db.prepare('SELECT payload FROM snapshot_probe WHERE id = ?').get('probe-1') as { payload: string } | undefined;
     assert.equal(row?.payload, 'persistent-value');
-    assert.equal(restartedDb.checkIntegrity().ok, true);
+    assert.equal(restartedDb.checkHealth().integrityOk, true);
   } finally {
     restartedDb.close();
     fs.rmSync(root, { recursive: true, force: true });
