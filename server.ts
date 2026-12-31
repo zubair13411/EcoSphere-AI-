@@ -90,6 +90,20 @@ async function bootstrap() {
   }
   await eventBus.start();
 
+  // Rehydrate the operational device registry from PostgreSQL before the MQTT
+  // worker accepts messages. Render's local filesystem can be ephemeral.
+  let postgresDevicesHydrated = 0;
+  if (pgCore) {
+    const persistedDevices = await pgCore.listDevices();
+    for (const device of persistedDevices) {
+      const withCredential = await pgCore.getDeviceWithAuth(device.deviceId);
+      if (withCredential) {
+        db.saveDevice(withCredential.device, withCredential.credentialHash);
+        postgresDevicesHydrated += 1;
+      }
+    }
+  }
+
   let wsController: ReturnType<typeof attachTelemetryWebSocketServer> | null = null;
 
   const mqttWorker = new TelemetryIngestionWorker(
@@ -277,6 +291,7 @@ async function bootstrap() {
         mode: isProd ? 'production' : 'development',
         firebaseProjectId: diag.firebaseProjectId || 'unconfigured',
         sqliteMode: db.checkHealth().journalMode,
+        postgresDevicesHydrated,
         mqttConfigured: diag.mqttConfigured,
         openAqConfigured: diag.openAqConfigured,
         copernicusConfigured: diag.copernicusConfigured,
