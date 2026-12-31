@@ -300,6 +300,10 @@ export class PostgresCoreRepository {
     );
   }
 
+  async deleteEvidenceMetadata(id: string): Promise<void> {
+    await this.pg.query('DELETE FROM evidence_metadata WHERE id = $1', [id]);
+  }
+
   async recordStorageObject(rec: StorageManifestRecord): Promise<void> {
     await this.pg.query(
       `INSERT INTO storage_object_manifest (
@@ -391,6 +395,10 @@ export class PostgresCoreRepository {
       publicPath: row.public_path,
       createdAt: row.created_at,
     };
+  }
+
+  async deleteStorageObject(backend: 'local' | 'gcs' | 'neon', objectKey: string): Promise<void> {
+    await this.pg.query('DELETE FROM storage_object_manifest WHERE backend = $1 AND object_key = $2', [backend, objectKey]);
   }
 
   async getStorageObject(backend: 'local' | 'gcs' | 'neon', objectKey: string): Promise<StorageManifestRecord | null> {
