@@ -54,7 +54,8 @@ jobs:
             src/services/apiClient.test.ts \
             src/server/demo/demo.test.ts \
             src/features/dashboard/dashboardLogic.test.ts \
-            src/server/collaboration/collaborationPolicies.test.ts
+            src/server/collaboration/collaborationPolicies.test.ts \
+            src/server/collaboration/collaboration.test.ts
 
   verify-postgres-service:
     name: Real PostgreSQL 16 Migration Verification
