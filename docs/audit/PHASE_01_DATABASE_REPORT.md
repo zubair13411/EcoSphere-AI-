@@ -54,7 +54,7 @@ The 142 SQLite tables span the platform's backend modules (core auth/audit/migra
 ## 4. Data Integrity Findings
 
 1. **Fixed (`BUG-02`)**: `src/features/dashboard/dashboardService.ts` no longer falls back silently to `defaultDemoRepository` when `isDemoMode === false` without an injected real repository. All 6 panel loaders return `status: 'unavailable'`, `data: null`, `dataMode: 'UNAVAILABLE'`.
-2. **Open (`BUG-08`)**: Eight UI files outside `dashboardService.ts` still import `defaultDemoRepository` (`NotificationsPage.tsx`, `TopBarTools.tsx`, `ResearchHubPage.tsx`, `ResearchDetailPages.tsx`, `ImpactPage.tsx`, `HomePage.tsx`, `CommunityPage.tsx`, `ComponentPreviewPage.tsx`) and should be audited in Phase 2 for explicit Demo labeling vs. live fallback separation.
+2. **Fixed real/demo separation (`BUG-08`)**: `defaultDemoRepository` remains in demo/preview branches only. Real notifications and public community reports are loaded from backend APIs; real research pages no longer silently fall back to fixtures; the public Impact page does not display sample outcomes to real sessions. Community station observations/intervention aggregates and public impact aggregates are not exposed by live public endpoints, so those sections remain empty rather than substituting sample data.
 3. **No Silent Mock Fallback on Blocked Engines**: F06 Digital Twin, F07 BACI Python engine, and F20 Blueprint Generator do not fabricate persisted rows when their Python runtimes are absent; they return honest availability/HTTP `503` responses.
 
 ## 5. Readiness Verdict
