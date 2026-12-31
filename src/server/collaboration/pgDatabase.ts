@@ -509,7 +509,12 @@ export class CollaborationPgDatabase implements PgExecutor {
       throw new Error('Collaboration PostgreSQL database has been closed.');
     }
     if (!this.initPromise) {
-      this.initPromise = this.runMigrations().catch((err) => {
+      const runDatabaseMigrations =
+        (process.env.RUN_DATABASE_MIGRATIONS ?? 'true').trim().toLowerCase() !== 'false';
+      const initialize = runDatabaseMigrations
+        ? this.runMigrations()
+        : this.verifyPreAppliedSchema();
+      this.initPromise = initialize.catch((err) => {
         this.initPromise = null;
         throw err;
       });
@@ -526,6 +531,32 @@ export class CollaborationPgDatabase implements PgExecutor {
         await tx.query(stmt);
       }
     });
+  }
+
+  private async verifyPreAppliedSchema(): Promise<void> {
+    if (this.mode !== 'pg-external') {
+      throw new Error('RUN_DATABASE_MIGRATIONS=false requires an external PostgreSQL database.');
+    }
+    const migration = await this.rawQuery<{ version: string }>(
+      'SELECT version FROM f19_schema_migrations WHERE version = $1',
+      [F19_MIGRATION_VERSION],
+    );
+    if (migration.rows.length !== 1) {
+      throw new Error('F19 PostgreSQL migration is missing. Apply the collaboration schema before starting the service.');
+    }
+
+    const requiredTables = F19_SCHEMA_STATEMENTS
+      .map((statement) => statement.match(/CREATE TABLE IF NOT EXISTS\\s+([a-zA-Z0-9_]+)/i)?.[1])
+      .filter((name): name is string => Boolean(name));
+    const tableCheck = await this.rawQuery<{ table_count: string | number }>(
+      `SELECT COUNT(*)::int AS table_count
+       FROM information_schema.tables
+       WHERE table_schema = 'public' AND table_name = ANY($1::text[])`,
+      [requiredTables],
+    );
+    if (Number(tableCheck.rows[0]?.table_count ?? 0) !== requiredTables.length) {
+      throw new Error('F19 PostgreSQL schema is incomplete. Apply the collaboration migration before starting the service.');
+    }
   }
 
   public async query<T = Record<string, unknown>>(
