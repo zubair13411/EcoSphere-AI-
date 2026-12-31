@@ -301,6 +301,36 @@ test('NeonObjectStorageAdapter signs path-style S3 requests and round-trips priv
   await assert.rejects(() => adapter.getObject('../secret.pdf'), /OBJECT_KEY_INVALID/);
 });
 
+test('NeonObjectStorageAdapter health probe verifies signed HEAD and fails closed on authorization errors', async () => {
+  let lastRequest: { method?: string; url?: string } = {};
+  const healthy = new NeonObjectStorageAdapter({
+    bucketName: 'ecosphere-artifacts',
+    endpoint: 'https://branch.storage.example.neon.tech',
+    region: 'ap-southeast-1',
+    accessKeyId: 'nak_test_access_id',
+    secretAccessKey: 'test-only-secret',
+    fetchImpl: async (url, init) => {
+      lastRequest = { method: init?.method, url };
+      const headers = init?.headers as Record<string, string>;
+      assert.match(headers.authorization, /^AWS4-HMAC-SHA256/);
+      return new Response(null, { status: 404 });
+    },
+  });
+  assert.equal(await healthy.checkHealth(), true);
+  assert.equal(lastRequest.method, 'HEAD');
+  assert.match(lastRequest.url ?? '', /_ecosphere\/healthcheck\.txt$/);
+
+  const unavailable = new NeonObjectStorageAdapter({
+    bucketName: 'ecosphere-artifacts',
+    endpoint: 'https://branch.storage.example.neon.tech',
+    region: 'ap-southeast-1',
+    accessKeyId: 'nak_test_access_id',
+    secretAccessKey: 'test-only-secret',
+    fetchImpl: async () => new Response(null, { status: 403 }),
+  });
+  assert.equal(await unavailable.checkHealth(), false);
+});
+
 test('NeonObjectStorageAdapter rejects missing credentials and never falls back to local storage', () => {
   assert.throws(
     () =>
