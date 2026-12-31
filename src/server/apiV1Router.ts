@@ -2499,6 +2499,7 @@ export function createApiV1Router(deps: ApiRouterDeps): Router {
     createCollaborationRouter({
       sqliteDb: db,
       pgDb: deps.pgDb,
+      objectStorage: deps.objectStorage,
       verifyFirebaseToken: deps.verifyToken,
       isDemoSandbox: deps.isDemoSandbox,
     }),
