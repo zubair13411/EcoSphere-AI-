@@ -1,6 +1,4 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
 import type { BackendDatabase } from '../db';
 import {
   calculateMilestoneProgress,
@@ -24,6 +22,7 @@ import {
   wouldCreateDependencyCycle,
 } from './collaborationPolicies';
 import type { CollaborationPgDatabase, PgExecutor } from './pgDatabase';
+import { resolveObjectStorageAdapter, type ObjectStorageAdapter } from '../storage/objectStorage';
 import type {
   AuditOutcome,
   CollabPrincipal,
@@ -62,11 +61,18 @@ export class CollaborationError extends Error {
 export class CollaborationService {
   public readonly bridge: EcoSphereBridge;
 
+  public readonly objectStorage: ObjectStorageAdapter;
+
   constructor(
     public readonly pgDb: CollaborationPgDatabase,
     sqliteDb: BackendDatabase,
+    objectStorage?: ObjectStorageAdapter,
   ) {
     this.bridge = new EcoSphereBridge(sqliteDb);
+    this.objectStorage = objectStorage ?? resolveObjectStorageAdapter({
+      backend: 'local',
+      localRootDir: pgDb.storageDir,
+    });
   }
 
   public async recordActivity(
@@ -2159,12 +2165,16 @@ export class CollaborationService {
     const storageFileName = `${evId}_v1${validation.safeExtension}`;
     const sha256 = crypto.createHash('sha256').update(rawBytes).digest('hex');
 
-    fs.mkdirSync(this.pgDb.storageDir, { recursive: true });
-    const absDest = path.resolve(this.pgDb.storageDir, storageFileName);
-    if (!absDest.startsWith(this.pgDb.storageDir + path.sep)) {
-      throw new CollaborationError(400, 'INVALID_PATH', 'Resolved storage path is invalid.');
-    }
-    fs.writeFileSync(absDest, rawBytes);
+    const storageKey = `collaboration/${evId}/${storageFileName}`;
+    let objectStored = false;
+    const objectInfo = await this.objectStorage.putObject({
+      key: storageKey,
+      body: Buffer.from(rawBytes),
+      contentType: validation.canonicalMimeType,
+      privacyClass: 'private',
+      metadata: { evidenceId: evId, projectId: input.projectId, ownerUid: principal.userId, sha256 },
+    });
+    objectStored = true;
 
     try {
       return await this.pgDb.transaction(async (tx) => {
@@ -2194,13 +2204,33 @@ export class CollaborationService {
           [
             `fevv-${crypto.randomUUID().slice(0, 12)}`,
             evId,
-            storageFileName,
+            storageKey,
             safeOrigName,
             validation.canonicalMimeType,
             rawBytes.byteLength,
             sha256,
             (input.versionNotes ?? 'Initial upload').trim(),
             principal.userId,
+          ],
+        );
+        await tx.query(
+          `INSERT INTO storage_object_manifest
+            (id, backend, bucket_name, object_key, privacy_class, content_type, size_bytes, sha256, entity_type, entity_id, owner_uid, metadata_json)
+           VALUES ($1,$2,$3,$4,'private',$5,$6,$7,'collaboration_evidence',$8,$9,$10::jsonb)
+           ON CONFLICT (backend, object_key) DO UPDATE SET
+             sha256 = EXCLUDED.sha256, size_bytes = EXCLUDED.size_bytes,
+             content_type = EXCLUDED.content_type, metadata_json = EXCLUDED.metadata_json`,
+          [
+            `fobj-${crypto.randomUUID().slice(0, 12)}`,
+            objectInfo.backend,
+            objectInfo.bucketName,
+            objectInfo.objectKey,
+            objectInfo.contentType,
+            objectInfo.sizeBytes,
+            objectInfo.sha256,
+            evId,
+            principal.userId,
+            JSON.stringify({ projectId: input.projectId, accessLevel: input.accessLevel ?? 'PRIVATE' }),
           ],
         );
         await tx.query(
@@ -2251,7 +2281,7 @@ export class CollaborationService {
         };
       });
     } catch (err) {
-      fs.rmSync(absDest, { force: true });
+      if (objectStored) await this.objectStorage.deleteObject(storageKey).catch(() => false);
       throw err;
     }
   }
@@ -2282,15 +2312,39 @@ export class CollaborationService {
     const storageFileName = `${evidenceId}_v${nextVersion}${validation.safeExtension}`;
     const sha256 = crypto.createHash('sha256').update(rawBytes).digest('hex');
 
-    fs.mkdirSync(this.pgDb.storageDir, { recursive: true });
-    const absDest = path.resolve(this.pgDb.storageDir, storageFileName);
-    if (!absDest.startsWith(this.pgDb.storageDir + path.sep)) {
-      throw new CollaborationError(400, 'INVALID_PATH', 'Resolved storage path is invalid.');
-    }
-    fs.writeFileSync(absDest, rawBytes);
+    const storageKey = `collaboration/${evidenceId}/${storageFileName}`;
+    let objectStored = false;
+    const objectInfo = await this.objectStorage.putObject({
+      key: storageKey,
+      body: Buffer.from(rawBytes),
+      contentType: validation.canonicalMimeType,
+      privacyClass: 'private',
+      metadata: { evidenceId, ownerUid: principal.userId, sha256, version: String(nextVersion) },
+    });
+    objectStored = true;
 
     try {
       await this.pgDb.transaction(async (tx) => {
+        await tx.query(
+          `INSERT INTO storage_object_manifest
+            (id, backend, bucket_name, object_key, privacy_class, content_type, size_bytes, sha256, entity_type, entity_id, owner_uid, metadata_json)
+           VALUES ($1,$2,$3,$4,'private',$5,$6,$7,'collaboration_evidence',$8,$9,$10::jsonb)
+           ON CONFLICT (backend, object_key) DO UPDATE SET
+             sha256 = EXCLUDED.sha256, size_bytes = EXCLUDED.size_bytes,
+             content_type = EXCLUDED.content_type, metadata_json = EXCLUDED.metadata_json`,
+          [
+            `fobj-${crypto.randomUUID().slice(0, 12)}`,
+            objectInfo.backend,
+            objectInfo.bucketName,
+            objectInfo.objectKey,
+            objectInfo.contentType,
+            objectInfo.sizeBytes,
+            objectInfo.sha256,
+            evidenceId,
+            principal.userId,
+            JSON.stringify({ version: nextVersion }),
+          ],
+        );
         await tx.query(
           `INSERT INTO evidence_versions
             (id, evidence_id, version_number, storage_rel_path, original_file_name, mime_type, size_bytes, sha256, version_notes, uploaded_by_user_id)
@@ -2299,7 +2353,7 @@ export class CollaborationService {
             `fevv-${crypto.randomUUID().slice(0, 12)}`,
             evidenceId,
             nextVersion,
-            storageFileName,
+            storageKey,
             safeOrigName,
             validation.canonicalMimeType,
             rawBytes.byteLength,
@@ -2322,7 +2376,7 @@ export class CollaborationService {
         });
       });
     } catch (err) {
-      fs.rmSync(absDest, { force: true });
+      if (objectStored) await this.objectStorage.deleteObject(storageKey).catch(() => false);
       throw err;
     }
 
@@ -2583,9 +2637,18 @@ export class CollaborationService {
     if (!ver || !ver.storage_rel_path) {
       throw new CollaborationError(404, 'FILE_NOT_AVAILABLE', 'No downloadable file exists for this evidence version.');
     }
-    const absPath = path.resolve(this.pgDb.storageDir, path.basename(String(ver.storage_rel_path)));
-    if (!absPath.startsWith(this.pgDb.storageDir + path.sep) || !fs.existsSync(absPath)) {
-      throw new CollaborationError(404, 'BLOB_MISSING', 'Evidence file could not be found in secure storage.');
+    const objectKey = String(ver.storage_rel_path);
+    const objectInfo = await this.objectStorage.headObject(objectKey);
+    if (!objectInfo) {
+      throw new CollaborationError(404, 'BLOB_MISSING', 'Evidence file could not be found in durable storage.');
+    }
+    const bytes = await this.objectStorage.getObject(objectKey);
+    const actualSha256 = crypto.createHash('sha256').update(bytes).digest('hex');
+    if (objectInfo.sha256 && actualSha256 !== objectInfo.sha256) {
+      throw new CollaborationError(500, 'EVIDENCE_INTEGRITY_FAILED', 'Evidence file failed its stored SHA-256 integrity check.');
+    }
+    if (ver.sha256 && actualSha256 !== String(ver.sha256)) {
+      throw new CollaborationError(500, 'EVIDENCE_INTEGRITY_FAILED', 'Evidence file does not match its version SHA-256 checksum.');
     }
 
     await this.pgDb.query(
@@ -2605,7 +2668,7 @@ export class CollaborationService {
     });
 
     return {
-      absPath,
+      bytes,
       fileName: sanitizeFileName(String(ver.original_file_name ?? 'evidence.bin')),
       mimeType: String(ver.mime_type ?? 'application/octet-stream'),
       sha256: String(ver.sha256 ?? ''),
