@@ -351,17 +351,6 @@ export class GcsObjectStorageAdapter implements ObjectStorageAdapter {
     return true;
   }
 
-  async checkHealth(): Promise<boolean> {
-    try {
-      // An authenticated HEAD for a reserved, non-existent key verifies network,
-      // branch credentials, bucket routing, and object-read authorization without writes.
-      const response = await this.signedRequest({ method: 'HEAD', key: '_ecosphere/healthcheck.txt' });
-      return response.ok || response.status === 404;
-    } catch {
-      return false;
-    }
-  }
-
   async getSignedReadUrl(rawKey: string, expiresInSeconds = 300): Promise<string> {
     const key = sanitizeObjectKey(rawKey);
     const boundedTtl = Math.max(30, Math.min(3600, Math.round(expiresInSeconds)));
@@ -588,6 +577,17 @@ export class NeonObjectStorageAdapter implements ObjectStorageAdapter {
     const key = sanitizeObjectKey(rawKey);
     const response = await this.signedRequest({ method: 'DELETE', key });
     return response.status !== 404;
+  }
+
+  async checkHealth(): Promise<boolean> {
+    try {
+      // An authenticated HEAD for a reserved, non-existent key verifies network,
+      // branch credentials, bucket routing, and object-read authorization without writes.
+      const response = await this.signedRequest({ method: 'HEAD', key: '_ecosphere/healthcheck.txt' });
+      return response.ok || response.status === 404;
+    } catch {
+      return false;
+    }
   }
 
   async getSignedReadUrl(rawKey: string, expiresInSeconds = 300): Promise<string> {
