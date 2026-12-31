@@ -4,6 +4,7 @@ import express, { type Request, type Response, type Router } from 'express';
 import { z } from 'zod';
 import type { TokenVerifierFn } from '../authMiddleware';
 import type { BackendDatabase } from '../db';
+import type { ObjectStorageAdapter } from '../storage/objectStorage';
 import { createRateLimitMiddleware, SlidingWindowRateLimiter } from '../rateLimit';
 import {
   clearSessionCookie,
@@ -22,6 +23,7 @@ import { CollaborationPgDatabase, F19_MIGRATION_VERSION } from './pgDatabase';
 export interface CollaborationRouterOptions {
   sqliteDb: BackendDatabase;
   pgDb?: CollaborationPgDatabase;
+  objectStorage?: ObjectStorageAdapter;
   verifyFirebaseToken?: TokenVerifierFn;
   isDemoSandbox?: boolean;
 }
@@ -169,7 +171,7 @@ export function createCollaborationRouter(options: CollaborationRouterOptions): 
           ? undefined
           : { dataDir: path.dirname(options.sqliteDb.dbPath) },
     );
-  const service = new CollaborationService(pgDb, options.sqliteDb);
+  const service = new CollaborationService(pgDb, options.sqliteDb, options.objectStorage);
   const auth = createCollabAuthMiddleware({
     pgDb,
     verifyFirebaseToken: options.verifyFirebaseToken,
@@ -1106,11 +1108,12 @@ export function createCollaborationRouter(options: CollaborationRouterOptions): 
       const file = await service.resolveAuthorizedDownload(req.params.id, req.collabPrincipal!, versionNum);
       const safeFileName = file.fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
       res.setHeader('Content-Type', file.mimeType);
+      res.setHeader('Content-Length', String(file.bytes.byteLength));
       res.setHeader('Content-Disposition', `attachment; filename="${safeFileName}"`);
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('X-Evidence-Sha256', file.sha256);
       res.setHeader('Cache-Control', 'private, no-store');
-      res.sendFile(file.absPath);
+      res.send(file.bytes);
     }),
   );
 
