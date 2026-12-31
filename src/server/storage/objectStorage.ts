@@ -45,6 +45,7 @@ export interface ObjectStorageAdapter {
   headObject(key: string): Promise<StoredObjectInfo | null>;
   deleteObject(key: string): Promise<boolean>;
   getSignedReadUrl(key: string, expiresInSeconds?: number): Promise<string | null>;
+  checkHealth?(): Promise<boolean>;
 }
 
 /** Minimal bucket/file contract used by GcsObjectStorageAdapter so tests can inject a fake client. */
@@ -348,6 +349,17 @@ export class GcsObjectStorageAdapter implements ObjectStorageAdapter {
     if (!exists) return false;
     await file.delete({ ignoreNotFound: true });
     return true;
+  }
+
+  async checkHealth(): Promise<boolean> {
+    try {
+      // An authenticated HEAD for a reserved, non-existent key verifies network,
+      // branch credentials, bucket routing, and object-read authorization without writes.
+      const response = await this.signedRequest({ method: 'HEAD', key: '_ecosphere/healthcheck.txt' });
+      return response.ok || response.status === 404;
+    } catch {
+      return false;
+    }
   }
 
   async getSignedReadUrl(rawKey: string, expiresInSeconds = 300): Promise<string> {
