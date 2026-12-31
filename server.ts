@@ -167,6 +167,11 @@ async function bootstrap() {
     const requirePg = (process.env.REQUIRE_POSTGRES_IN_PRODUCTION ?? 'false').trim().toLowerCase() === 'true';
     const requireGcs = (process.env.REQUIRE_GCS_IN_PRODUCTION ?? 'false').trim().toLowerCase() === 'true';
     const requireObjectStorage = (process.env.REQUIRE_OBJECT_STORAGE_IN_PRODUCTION ?? 'false').trim().toLowerCase() === 'true';
+    const requireCorePostgres = (process.env.REQUIRE_CORE_POSTGRES_IN_PRODUCTION ?? 'false').trim().toLowerCase() === 'true';
+    // Core API CRUD still uses BackendDatabase (node:sqlite). Only device/telemetry
+    // mirrors, selected repositories, and F19 use PostgreSQL; never report full
+    // production readiness until the complete core persistence cutover is verified.
+    const corePostgresCutoverComplete = false;
     const gcsBucketConfigured = Boolean(
       process.env.GCS_BUCKET_NAME?.trim() && !process.env.GCS_BUCKET_NAME.trim().startsWith('MY_'),
     );
@@ -185,7 +190,8 @@ async function bootstrap() {
         ? await objectStorage.checkHealth()
         : true
     );
-    const ready = Boolean(sqliteHealth.ok) && pgReady && storageConfigured && storageConnected;
+    const corePersistenceReady = !requireCorePostgres || corePostgresCutoverComplete;
+    const ready = Boolean(sqliteHealth.ok) && pgReady && storageConfigured && storageConnected && corePersistenceReady;
 
     res.status(ready ? 200 : 503).json({
       ok: ready,
@@ -209,6 +215,13 @@ async function bootstrap() {
       collaborationPostgres: collaborationPgHealth
         ? { ok: collaborationPgHealth.ok, version: collaborationPgHealth.version }
         : { configured: false, required: requirePg },
+      corePersistence: {
+        mode: 'sqlite_compatibility',
+        cutoverComplete: corePostgresCutoverComplete,
+        requiredPostgres: requireCorePostgres,
+        ready: corePersistenceReady,
+        warning: 'core_api_routes_still_use_sqlite',
+      },
       storage: {
         backend: storageBackend,
         requiredGcs: requireGcs,
