@@ -76,7 +76,7 @@ RUN python3 -m venv "${VIRTUAL_ENV}" \
     && "${VIRTUAL_ENV}/bin/pip" install --no-cache-dir -r requirements-scientific.txt \
     && apt-get purge -y --auto-remove gcc g++ libc6-dev python3-dev \
     && rm -rf /var/lib/apt/lists/* \
-    && "${VIRTUAL_ENV}/bin/python" -c "import os, sys, numpy, pandas, scipy, pyswmm, swmm.toolkit.solver, geopandas, shapely, pyproj, pyogrio, rasterio, jinja2, reportlab, pydantic; assert sys.version_info[:2] == (3, 11), f'Expected Python 3.11, got {sys.version}'; assert os.path.isdir(os.environ['PROJ_DATA']), 'PROJ_DATA missing'; print('Verified Python', sys.version.split()[0], 'PROJ:', pyproj.datadir.get_data_dir())"
+    && "${VIRTUAL_ENV}/bin/python" -c "import os, sys, numpy, pandas, scipy, pyswmm, swmm.toolkit.solver, geopandas, shapely, pyproj, pyogrio, rasterio, jinja2, reportlab, pydantic; assert sys.version_info[:2] == (3, 11), f'Expected Python 3.11, got {sys.version}'; assert os.path.isdir(pyproj.datadir.get_data_dir()), 'pyproj bundled PROJ data missing'; print('Verified Python', sys.version.split()[0], 'pyproj PROJ:', pyproj.datadir.get_data_dir())"
 
 ENV NODE_ENV=production
 ENV PORT=3000
