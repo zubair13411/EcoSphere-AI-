@@ -51,7 +51,7 @@
 | **F17 / F18** | `NOT_IMPLEMENTED` | Zero references in `src/` or `docs/`. |
 | **BUG-06** (Open handles in 4 test files) | `OPEN (MINOR)` | `anomaly`, `backend`, `phase95`, `satellite` require `--test-force-exit` until teardown hooks close handles. |
 | **BUG-07** (`shapely.ops.transform` warning) & F06 `'S'` `FutureWarning` | `OPEN (MINOR)` | Non-blocking warnings under current pinned versions (`pandas 2.3.3`, `shapely 2.2.0`). |
-| **BUG-08** (8 non-dashboard `defaultDemoRepository` callers) | `OPEN` | Schedule audit in Phase 2 for explicit Demo labeling vs. live fallback separation. |
+| **BUG-08** (`defaultDemoRepository` callers) | `FIXED (REAL/DEMO SEPARATION)` | Real sessions use backend notifications/reports and do not silently substitute research/community/impact demo fixtures. Demo fixtures remain in Showcase Demo and Component Preview. Public impact aggregates and public station/intervention feeds are not yet exposed and are shown as empty/unavailable, not fabricated. |
 | Damaged `.ecosphere-data/f20-venv` | `PRESERVED` | Left intact pending optional user cleanup; runtime now uses `/opt/ecosphere-py/bin/python`. Note: in ephemeral containers, rebuild `/opt/ecosphere-py` via image Dockerfile or startup script if container storage resets. |
 
 ## 4. Phase 1 Audit Deliverable Index
