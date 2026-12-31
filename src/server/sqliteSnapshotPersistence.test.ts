@@ -1,0 +1,139 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { BackendDatabase } from './db';
+import { LocalObjectStorageAdapter } from './storage/objectStorage';
+import {
+  restoreSqliteSnapshotBeforeOpen,
+  SqliteSnapshotPersistence,
+} from './sqliteSnapshotPersistence';
+
+function createTempRoot(): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'ecosphere-sqlite-snapshot-'));
+}
+
+test('SQLite snapshot is uploaded, verified, restored, and preserves all existing records', async () => {
+  const root = createTempRoot();
+  const dataDir = path.join(root, 'data');
+  const dbPath = path.join(dataDir, 'ecosphere-backend.sqlite');
+  const objectDir = path.join(root, 'object-store');
+  fs.mkdirSync(dataDir, { recursive: true });
+
+  const storage = new LocalObjectStorageAdapter(objectDir);
+  const db = new BackendDatabase({ dbPath, storageDir: dataDir });
+  try {
+    db.db.exec('CREATE TABLE snapshot_probe (id TEXT PRIMARY KEY, payload TEXT NOT NULL)');
+    db.db.prepare('INSERT INTO snapshot_probe (id, payload) VALUES (?, ?)').run('probe-1', 'persistent-value');
+    const persistence = new SqliteSnapshotPersistence(db, storage, {
+      objectKey: 'system/sqlite/test-backend.sqlite',
+      maxSnapshotBytes: 10 * 1024 * 1024,
+    });
+
+    const first = await persistence.initialize();
+    assert.equal(first.available, true);
+    assert.equal(first.flushCount, 1);
+    assert.equal(first.backend, 'local');
+    assert.equal(first.sizeBytes > 0, true);
+    assert.equal(first.sha256?.length, 64);
+  } finally {
+    db.close();
+  }
+
+  // Simulate a Render restart: discard the ephemeral local database before boot.
+  fs.rmSync(dbPath, { force: true });
+  fs.rmSync(`${dbPath}-wal`, { force: true });
+  fs.rmSync(`${dbPath}-shm`, { force: true });
+
+  const restored = await restoreSqliteSnapshotBeforeOpen(
+    dbPath,
+    storage,
+    'system/sqlite/test-backend.sqlite',
+  );
+  assert.equal(restored.restored, true);
+  assert.equal(restored.sha256?.length, 64);
+
+  const restartedDb = new BackendDatabase({ dbPath, storageDir: dataDir });
+  try {
+    const row = restartedDb.db.prepare('SELECT payload FROM snapshot_probe WHERE id = ?').get('probe-1') as { payload: string } | undefined;
+    assert.equal(row?.payload, 'persistent-value');
+    assert.equal(restartedDb.checkIntegrity().ok, true);
+  } finally {
+    restartedDb.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('SQLite snapshot serializes concurrent flushes and keeps the last acknowledged state', async () => {
+  const root = createTempRoot();
+  const dataDir = path.join(root, 'data');
+  const dbPath = path.join(dataDir, 'ecosphere-backend.sqlite');
+  const storage = new LocalObjectStorageAdapter(path.join(root, 'objects'));
+  const db = new BackendDatabase({ dbPath, storageDir: dataDir });
+  try {
+    db.db.exec('CREATE TABLE snapshot_queue_probe (id INTEGER PRIMARY KEY, value TEXT NOT NULL)');
+    const persistence = new SqliteSnapshotPersistence(db, storage, {
+      objectKey: 'system/sqlite/queued.sqlite',
+      maxSnapshotBytes: 10 * 1024 * 1024,
+    });
+    await persistence.initialize();
+
+    db.db.prepare('INSERT INTO snapshot_queue_probe (value) VALUES (?)').run('one');
+    const first = persistence.flush();
+    db.db.prepare('INSERT INTO snapshot_queue_probe (value) VALUES (?)').run('two');
+    const second = persistence.flush();
+    await Promise.all([first, second]);
+
+    const status = persistence.getStatus();
+    assert.equal(status.flushCount, 3);
+    const remote = await storage.getObject('system/sqlite/queued.sqlite');
+    const restoredPath = path.join(root, 'restored.sqlite');
+    fs.writeFileSync(restoredPath, remote);
+    const verify = new (await import('node:sqlite')).DatabaseSync(restoredPath, { readOnly: true });
+    try {
+      const row = verify.prepare('SELECT COUNT(*) AS n FROM snapshot_queue_probe').get() as { n: number };
+      assert.equal(Number(row.n), 2);
+    } finally {
+      verify.close();
+    }
+  } finally {
+    db.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('SQLite snapshot restore fails closed on corrupted remote bytes', async () => {
+  const storage = {
+    backend: 'neon' as const,
+    bucketName: 'ecosphere-artifacts',
+    async putObject() { throw new Error('not used'); },
+    async getObject() { return Buffer.from('not a sqlite file'); },
+    async headObject() {
+      return {
+        backend: 'neon' as const,
+        bucketName: 'ecosphere-artifacts',
+        objectKey: 'system/sqlite/corrupt.sqlite',
+        privacyClass: 'private' as const,
+        contentType: 'application/vnd.sqlite3',
+        sizeBytes: 18,
+        sha256: 'a'.repeat(64),
+        uploadedAt: new Date().toISOString(),
+        metadata: {},
+      };
+    },
+    async deleteObject() { return false; },
+    async getSignedReadUrl() { return null; },
+  };
+  const root = createTempRoot();
+  const dbPath = path.join(root, 'db.sqlite');
+  try {
+    await assert.rejects(
+      () => restoreSqliteSnapshotBeforeOpen(dbPath, storage, 'system/sqlite/corrupt.sqlite'),
+      /SQLITE_SNAPSHOT_INVALID/,
+    );
+    assert.equal(fs.existsSync(dbPath), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
