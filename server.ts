@@ -77,10 +77,15 @@ async function bootstrap() {
     if (runDatabaseMigrations) {
       await pg.runMigrations();
     } else {
+      const verifiedMigrations = await pg.verifyMigrations();
       const schemaHealth = await pg.healthCheck();
-      if (!schemaHealth.ok || schemaHealth.migrationCount < 1) {
+      if (
+        !schemaHealth.ok ||
+        verifiedMigrations.length < 1 ||
+        schemaHealth.migrationCount !== verifiedMigrations.length
+      ) {
         throw new Error(
-          'PostgreSQL schema is not ready. Apply the checked-in migrations before starting with RUN_DATABASE_MIGRATIONS=false.',
+          'PostgreSQL schema is not ready or does not match this build. Apply the checked-in migrations before starting with RUN_DATABASE_MIGRATIONS=false.',
         );
       }
     }
