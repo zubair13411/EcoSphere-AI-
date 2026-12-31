@@ -441,6 +441,9 @@ export class SqliteSnapshotPersistence {
       this.lastSchemaFingerprint = schemaFingerprint;
       this.lastError = null;
       this.flushCount += 1;
+      // Keep the mutation journal bounded. AUTOINCREMENT preserves the high-water
+      // mark even after these acknowledged journal rows are compacted.
+      this.db.db.prepare('DELETE FROM _ecosphere_snapshot_changes WHERE id <= ?').run(snapshotChangeSequence);
       return this.getStatus();
     } catch (error) {
       this.lastError = error instanceof Error ? error.message : String(error);
