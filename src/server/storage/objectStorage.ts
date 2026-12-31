@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Storage } from '@google-cloud/storage';
 
-export type StorageBackendType = 'local' | 'gcs';
+export type StorageBackendType = 'local' | 'gcs' | 'neon';
 export type ObjectPrivacyClass = 'private' | 'public_derivative';
 
 export interface PutObjectInput {
@@ -362,6 +362,261 @@ export class GcsObjectStorageAdapter implements ObjectStorageAdapter {
   }
 }
 
+
+export interface NeonObjectStorageOptions {
+  bucketName: string;
+  endpoint?: string;
+  region?: string;
+  accessKeyId?: string;
+  secretAccessKey?: string;
+  fetchImpl?: (input: string, init?: RequestInit) => Promise<Response>;
+}
+
+function awsEncode(value: string): string {
+  return encodeURIComponent(value).replace(/[!'()*]/g, (character) =>
+    '%' + character.charCodeAt(0).toString(16).toUpperCase(),
+  );
+}
+
+function hmacSha256(key: Buffer | string, value: string): Buffer {
+  return crypto.createHmac('sha256', key).update(value, 'utf8').digest();
+}
+
+function deriveS3SigningKey(secret: string, dateStamp: string, region: string): Buffer {
+  const dateKey = hmacSha256('AWS4' + secret, dateStamp);
+  const regionKey = hmacSha256(dateKey, region);
+  const serviceKey = hmacSha256(regionKey, 's3');
+  return hmacSha256(serviceKey, 'aws4_request');
+}
+
+function normalizeAwsHeader(value: string): string {
+  return value.trim().replace(/\\s+/g, ' ');
+}
+
+function sha256Hex(value: Buffer | string): string {
+  return crypto.createHash('sha256').update(value).digest('hex');
+}
+
+/**
+ * Neon S3-compatible object storage adapter. Uses the AWS SigV4 protocol with
+ * branch-scoped Neon credentials and path-style addressing; no extra SDK is required.
+ */
+export class NeonObjectStorageAdapter implements ObjectStorageAdapter {
+  readonly backend: StorageBackendType = 'neon';
+  readonly bucketName: string;
+  private readonly endpoint: URL;
+  private readonly region: string;
+  private readonly accessKeyId: string;
+  private readonly secretAccessKey: string;
+  private readonly fetchImpl: (input: string, init?: RequestInit) => Promise<Response>;
+
+  constructor(options: NeonObjectStorageOptions) {
+    const bucketName = options.bucketName?.trim();
+    const endpoint = options.endpoint ?? process.env.AWS_ENDPOINT_URL_S3 ?? '';
+    const region = options.region ?? process.env.AWS_REGION ?? '';
+    const accessKeyId = options.accessKeyId ?? process.env.AWS_ACCESS_KEY_ID ?? '';
+    const secretAccessKey = options.secretAccessKey ?? process.env.AWS_SECRET_ACCESS_KEY ?? '';
+    if (!bucketName || !/^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/.test(bucketName)) {
+      throw new Error('NEON_STORAGE_CONFIGURATION_ERROR: NEON_STORAGE_BUCKET must be a valid bucket name.');
+    }
+    if (!endpoint || !region || !accessKeyId || !secretAccessKey) {
+      throw new Error('NEON_STORAGE_CONFIGURATION_ERROR: AWS_ENDPOINT_URL_S3, AWS_REGION, AWS_ACCESS_KEY_ID, and AWS_SECRET_ACCESS_KEY are required.');
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(endpoint);
+    } catch {
+      throw new Error('NEON_STORAGE_CONFIGURATION_ERROR: AWS_ENDPOINT_URL_S3 must be an absolute HTTPS URL.');
+    }
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.search || parsed.hash || parsed.pathname !== '/') {
+      throw new Error('NEON_STORAGE_CONFIGURATION_ERROR: AWS_ENDPOINT_URL_S3 must be a clean HTTPS origin.');
+    }
+    this.bucketName = bucketName;
+    this.endpoint = parsed;
+    this.region = region;
+    this.accessKeyId = accessKeyId;
+    this.secretAccessKey = secretAccessKey;
+    this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
+  }
+
+  private objectPath(rawKey: string): string {
+    const key = sanitizeObjectKey(rawKey);
+    return '/' + awsEncode(this.bucketName) + '/' + key.split('/').map(awsEncode).join('/');
+  }
+
+  private async signedRequest(input: {
+    method: 'PUT' | 'GET' | 'HEAD' | 'DELETE';
+    key: string;
+    body?: Buffer;
+    contentType?: string;
+    metadata?: Record<string, string>;
+    cacheControl?: string;
+  }): Promise<Response> {
+    const pathname = this.objectPath(input.key);
+    const now = new Date();
+    const amzDate = now.toISOString().replace(/[:-]|\\.\\d{3}/g, '');
+    const dateStamp = amzDate.slice(0, 8);
+    const body = input.body;
+    const payloadHash = body ? sha256Hex(body) : sha256Hex(Buffer.alloc(0));
+    const headers: Record<string, string> = {
+      'x-amz-date': amzDate,
+      'x-amz-content-sha256': payloadHash,
+    };
+    if (input.contentType) headers['content-type'] = input.contentType;
+    if (input.cacheControl) headers['cache-control'] = input.cacheControl;
+    for (const [key, value] of Object.entries(input.metadata ?? {})) {
+      const safeKey = key.toLowerCase().replace(/[^a-z0-9-]/g, '-');
+      const safeValue = String(value).replace(/[\\r\\n]/g, ' ').slice(0, 1024);
+      headers['x-amz-meta-' + safeKey] = safeValue;
+    }
+    const signingHeaders: Record<string, string> = { ...headers, host: this.endpoint.host };
+    const signedHeaderNames = Object.keys(signingHeaders).sort();
+    const canonicalHeaders = signedHeaderNames
+      .map((name) => name + ':' + normalizeAwsHeader(signingHeaders[name]) + '\\n')
+      .join('');
+    const signedHeaders = signedHeaderNames.join(';');
+    const canonicalRequest = [
+      input.method,
+      pathname,
+      '',
+      canonicalHeaders,
+      signedHeaders,
+      payloadHash,
+    ].join('\\n');
+    const scope = dateStamp + '/' + this.region + '/s3/aws4_request';
+    const stringToSign = [
+      'AWS4-HMAC-SHA256',
+      amzDate,
+      scope,
+      sha256Hex(Buffer.from(canonicalRequest, 'utf8')),
+    ].join('\\n');
+    const signature = hmacSha256(deriveS3SigningKey(this.secretAccessKey, dateStamp, this.region), stringToSign).toString('hex');
+    const authorization =
+      'AWS4-HMAC-SHA256 Credential=' + this.accessKeyId + '/' + scope +
+      ', SignedHeaders=' + signedHeaders + ', Signature=' + signature;
+    const requestHeaders: Record<string, string> = { ...headers, authorization };
+    const response = await this.fetchImpl(this.endpoint.origin + pathname, {
+      method: input.method,
+      headers: requestHeaders,
+      ...(body ? { body: body as unknown as BodyInit } : {}),
+    });
+    if (!response.ok && response.status !== 404) {
+      throw new Error('NEON_OBJECT_STORAGE_ERROR: S3 request failed with HTTP ' + response.status + '.');
+    }
+    return response;
+  }
+
+  async putObject(input: PutObjectInput): Promise<StoredObjectInfo> {
+    const maxBytes = input.maxBytes ?? DEFAULT_MAX_OBJECT_BYTES;
+    if (input.body.length > maxBytes) {
+      throw new Error('OBJECT_TOO_LARGE: Size ' + input.body.length + ' exceeds limit ' + maxBytes + '.');
+    }
+    const magic = validateMagicBytes(input.contentType, input.body);
+    if (!magic.ok) throw new Error('OBJECT_CONTENT_INVALID: ' + magic.reason);
+    const key = sanitizeObjectKey(input.key);
+    const sha256 = computeSha256(input.body);
+    const privacyClass = input.privacyClass ?? 'private';
+    const uploadedAt = new Date().toISOString();
+    const metadata = {
+      ...(input.metadata ?? {}),
+      ecosphereSha256: sha256,
+      ecospherePrivacyClass: privacyClass,
+      ecosphereUploadedAt: uploadedAt,
+    };
+    await this.signedRequest({
+      method: 'PUT',
+      key,
+      body: input.body,
+      contentType: input.contentType,
+      metadata,
+      cacheControl: privacyClass === 'public_derivative' ? 'private, no-store, max-age=0' : 'private, no-store, max-age=0',
+    });
+    return {
+      backend: 'neon',
+      bucketName: this.bucketName,
+      objectKey: key,
+      privacyClass,
+      contentType: input.contentType,
+      sizeBytes: input.body.length,
+      sha256,
+      uploadedAt,
+      metadata,
+    };
+  }
+
+  async getObject(rawKey: string): Promise<Buffer> {
+    const key = sanitizeObjectKey(rawKey);
+    const response = await this.signedRequest({ method: 'GET', key });
+    if (response.status === 404) throw new Error('OBJECT_NOT_FOUND: ' + key);
+    return Buffer.from(await response.arrayBuffer());
+  }
+
+  async headObject(rawKey: string): Promise<StoredObjectInfo | null> {
+    const key = sanitizeObjectKey(rawKey);
+    const response = await this.signedRequest({ method: 'HEAD', key });
+    if (response.status === 404) return null;
+    const metadata: Record<string, string> = {};
+    response.headers.forEach((value, name) => {
+      if (name.startsWith('x-amz-meta-')) metadata[name.slice('x-amz-meta-'.length)] = value;
+    });
+    return {
+      backend: 'neon',
+      bucketName: this.bucketName,
+      objectKey: key,
+      privacyClass: metadata.ecospheresha256 && metadata.ecosphereprivacyclass === 'public_derivative' ? 'public_derivative' : 'private',
+      contentType: response.headers.get('content-type') ?? 'application/octet-stream',
+      sizeBytes: Number(response.headers.get('content-length') ?? 0),
+      sha256: metadata.ecospheresha256 ?? '',
+      uploadedAt: metadata.ecosphereuploadedat ?? response.headers.get('last-modified') ?? new Date().toISOString(),
+      metadata,
+    };
+  }
+
+  async deleteObject(rawKey: string): Promise<boolean> {
+    const key = sanitizeObjectKey(rawKey);
+    const response = await this.signedRequest({ method: 'DELETE', key });
+    return response.status !== 404;
+  }
+
+  async getSignedReadUrl(rawKey: string, expiresInSeconds = 300): Promise<string> {
+    const key = sanitizeObjectKey(rawKey);
+    const boundedTtl = Math.max(30, Math.min(3600, Math.round(expiresInSeconds)));
+    const now = new Date();
+    const amzDate = now.toISOString().replace(/[:-]|\\.\\d{3}/g, '');
+    const dateStamp = amzDate.slice(0, 8);
+    const scope = dateStamp + '/' + this.region + '/s3/aws4_request';
+    const params: Array<[string, string]> = [
+      ['X-Amz-Algorithm', 'AWS4-HMAC-SHA256'],
+      ['X-Amz-Credential', this.accessKeyId + '/' + scope],
+      ['X-Amz-Date', amzDate],
+      ['X-Amz-Expires', String(boundedTtl)],
+      ['X-Amz-SignedHeaders', 'host'],
+    ];
+    const canonicalQuery = params
+      .map(([name, value]) => [awsEncode(name), awsEncode(value)] as const)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([name, value]) => name + '=' + value)
+      .join('&');
+    const pathname = this.objectPath(key);
+    const canonicalRequest = [
+      'GET',
+      pathname,
+      canonicalQuery,
+      'host:' + this.endpoint.host + '\\n',
+      'host',
+      'UNSIGNED-PAYLOAD',
+    ].join('\\n');
+    const stringToSign = [
+      'AWS4-HMAC-SHA256',
+      amzDate,
+      scope,
+      sha256Hex(Buffer.from(canonicalRequest, 'utf8')),
+    ].join('\\n');
+    const signature = hmacSha256(deriveS3SigningKey(this.secretAccessKey, dateStamp, this.region), stringToSign).toString('hex');
+    return this.endpoint.origin + pathname + '?' + canonicalQuery + '&X-Amz-Signature=' + signature;
+  }
+}
+
 export function resolveObjectStorageAdapter(options?: {
   backend?: string;
   bucketName?: string;
@@ -380,8 +635,18 @@ export function resolveObjectStorageAdapter(options?: {
     });
   }
 
+  if (rawBackend === 'neon') {
+    return new NeonObjectStorageAdapter({
+      bucketName: options?.bucketName ?? process.env.NEON_STORAGE_BUCKET ?? '',
+      endpoint: process.env.AWS_ENDPOINT_URL_S3,
+      region: process.env.AWS_REGION,
+      accessKeyId: process.env.AWS_ACCESS_KEY_ID,
+      secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
+    });
+  }
+
   if (rawBackend !== 'local') {
-    throw new Error(`STORAGE_BACKEND_INVALID: Unsupported STORAGE_BACKEND "${rawBackend}". Use "local" or "gcs".`);
+    throw new Error(`STORAGE_BACKEND_INVALID: Unsupported STORAGE_BACKEND "${rawBackend}". Use "local", "gcs", or "neon".`);
   }
 
   const dataDir =
