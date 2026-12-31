@@ -34,6 +34,9 @@ test('SQLite snapshot is uploaded, verified, restored, and preserves all existin
     const artifactDir = db.satelliteArtifactsDir;
     fs.mkdirSync(artifactDir, { recursive: true });
     fs.writeFileSync(path.join(artifactDir, 'satellite-scene.bin'), Buffer.from([1, 2, 3, 4]));
+    const f20ExportsDir = path.join(dataDir, 'f20-exports');
+    fs.mkdirSync(f20ExportsDir, { recursive: true });
+    fs.writeFileSync(path.join(f20ExportsDir, 'blueprint-report.pdf'), Buffer.from('%PDF-1.7 test artifact'));
     const persistence = new SqliteSnapshotPersistence(db, storage, {
       objectKey: 'system/sqlite/test-backend.sqlite',
       maxSnapshotBytes: 10 * 1024 * 1024,
@@ -55,12 +58,14 @@ test('SQLite snapshot is uploaded, verified, restored, and preserves all existin
   fs.rmSync(`${dbPath}-wal`, { force: true });
   fs.rmSync(`${dbPath}-shm`, { force: true });
   fs.rmSync(path.join(dataDir, 'satellite-artifacts', 'satellite-scene.bin'), { force: true });
+  fs.rmSync(path.join(dataDir, 'f20-exports', 'blueprint-report.pdf'), { force: true });
 
   const archiveBytes = await storage.getObject('system/artifacts/ecosphere-artifacts.tar.gz');
   const archivePath = path.join(root, 'pre-restore-artifacts.tar.gz');
   fs.writeFileSync(archivePath, archiveBytes);
   const archiveListing = execFileSync('tar', ['--list', '--gzip', '--file', archivePath], { encoding: 'utf8' });
   assert.match(archiveListing, /satellite-artifacts\/satellite-scene\.bin/);
+  assert.match(archiveListing, /f20-exports\/blueprint-report\.pdf/);
 
   const restored = await restoreSqliteSnapshotBeforeOpen(
     dbPath,
@@ -78,6 +83,7 @@ test('SQLite snapshot is uploaded, verified, restored, and preserves all existin
     assert.equal(row?.payload, 'persistent-value');
     assert.equal(restartedDb.checkHealth().integrityOk, true);
     assert.deepEqual(fs.readFileSync(path.join(restartedDb.satelliteArtifactsDir, 'satellite-scene.bin')), Buffer.from([1, 2, 3, 4]));
+    assert.deepEqual(fs.readFileSync(path.join(dataDir, 'f20-exports', 'blueprint-report.pdf')), Buffer.from('%PDF-1.7 test artifact'));
     assert.equal(restoredPersistence.getStatus().artifactArchiveAvailable, true);
   } finally {
     restartedDb.close();
