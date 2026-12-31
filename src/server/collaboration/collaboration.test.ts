@@ -263,6 +263,44 @@ test('F19 full end-to-end PostgreSQL integration: auth, Cycle 1, Cycle 2 cross-i
     assert.equal(evUp.status, 201);
     const evId = evUp.data.evidence.id as string;
 
+    // The authorized owner can download from the same object-storage adapter used by uploads.
+    const ownerDownloadV1 = await fetch(`${env.baseUrl}/evidence/${evId}/download`, {
+      headers: { Authorization: `Bearer ${tokA}`, 'X-Requested-With': 'EcoSphere-F19' },
+    });
+    assert.equal(ownerDownloadV1.status, 200);
+    assert.equal(
+      Buffer.from(await ownerDownloadV1.arrayBuffer()).toString('utf8'),
+      'station,do_mg_l\nS1,5.8\nS2,4.1\n',
+    );
+    assert.equal(ownerDownloadV1.headers.get('x-evidence-sha256')?.length, 64);
+
+    const manifestRows = await env.pgDb.query<{ object_key: string; backend: string; sha256: string }>(
+      'SELECT object_key, backend, sha256 FROM storage_object_manifest WHERE entity_type = $1 AND entity_id = $2',
+      ['collaboration_evidence', evId],
+    );
+    assert.equal(manifestRows.rows.length, 1);
+    assert.match(manifestRows.rows[0].object_key, /^collaboration\//);
+    assert.equal(manifestRows.rows[0].backend, 'local');
+
+    // Uploading a new version writes another durable object and keeps the previous version downloadable.
+    const csvV2 = Buffer.from('station,do_mg_l\nS1,6.1\nS2,5.2\n', 'utf8').toString('base64');
+    const versionUp = await reqJson(env.baseUrl, `/evidence/${evId}/versions`, {
+      method: 'POST',
+      token: tokA,
+      body: { fileName: 'turag-readings-v2.csv', mimeType: 'text/csv', base64Data: csvV2, versionNotes: 'Updated readings' },
+    });
+    assert.equal(versionUp.status, 201);
+    assert.equal(versionUp.data.version.versionNumber, 2);
+
+    const ownerDownloadV2 = await fetch(`${env.baseUrl}/evidence/${evId}/download?version=2`, {
+      headers: { Authorization: `Bearer ${tokA}`, 'X-Requested-With': 'EcoSphere-F19' },
+    });
+    assert.equal(ownerDownloadV2.status, 200);
+    assert.equal(
+      Buffer.from(await ownerDownloadV2.arrayBuffer()).toString('utf8'),
+      'station,do_mg_l\nS1,6.1\nS2,5.2\n',
+    );
+
     // Link real EcoSphere SQLite record by reference without duplicating source table
     const linkRes = await reqJson(env.baseUrl, '/evidence/link-source', {
       method: 'POST',
