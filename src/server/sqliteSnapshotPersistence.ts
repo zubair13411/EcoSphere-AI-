@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import type { RequestHandler } from 'express';
 import type { BackendDatabase } from './db';
 import { computeSha256, type ObjectStorageAdapter } from './storage/objectStorage';
 
@@ -244,4 +245,58 @@ export class SqliteSnapshotPersistence {
       flushCount: this.flushCount,
     };
   }
+}
+
+
+/**
+ * Holds a mutating HTTP response until the matching SQLite snapshot is durably
+ * uploaded. If the remote write fails, the client receives 503 rather than a
+ * success acknowledgment for a write that cannot be recovered after restart.
+ */
+export function createSqliteSnapshotWriteBarrier(
+  persistence: SqliteSnapshotPersistence,
+): RequestHandler {
+  return (req, res, next) => {
+    if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase())) {
+      next();
+      return;
+    }
+
+    const response = res as unknown as {
+      end: (...args: any[]) => any;
+      statusCode: number;
+      removeHeader: (name: string) => void;
+      setHeader: (name: string, value: string) => void;
+    };
+    const originalEnd = response.end.bind(res);
+    let ending = false;
+
+    response.end = (...args: any[]) => {
+      if (ending) return res;
+      ending = true;
+      void persistence.flush()
+        .then(() => originalEnd(...args))
+        .catch((error: unknown) => {
+          console.error(JSON.stringify({
+            event: 'sqlite_snapshot_flush_failed',
+            method: req.method,
+            path: req.path,
+            message: error instanceof Error ? error.message : 'Unknown snapshot persistence error',
+          }));
+          response.statusCode = 503;
+          response.removeHeader('Content-Length');
+          response.removeHeader('ETag');
+          response.setHeader('Content-Type', 'application/json; charset=utf-8');
+          originalEnd(JSON.stringify({
+            ok: false,
+            error: {
+              code: 'DURABLE_PERSISTENCE_FAILED',
+              message: 'The write could not be confirmed in durable storage. Please retry safely.',
+            },
+          }));
+        });
+      return res;
+    };
+    next();
+  };
 }
