@@ -36,6 +36,7 @@ export interface SqliteSnapshotStatus {
   pendingChangeCount: number;
   schemaFingerprint: string | null;
   schemaDriftPending: boolean;
+  artifactChangesPending: boolean;
 }
 
 export interface SqliteSnapshotPersistenceOptions {
@@ -141,6 +142,7 @@ export class SqliteSnapshotPersistence {
   private artifactArchiveSizeBytes = 0;
   private lastSnapshotChangeSequence = -1;
   private lastSchemaFingerprint: string | null = null;
+  private lastArtifactFingerprint: string | null = null;
   private flushTail: Promise<void> = Promise.resolve();
   private lastSha256: string | null = null;
   private lastSizeBytes = 0;
@@ -220,6 +222,32 @@ export class SqliteSnapshotPersistence {
     ).all() as Array<{ type: string; name: string; tbl_name: string; sql: string | null }>;
     return computeSha256(Buffer.from(JSON.stringify(rows), 'utf8'));
   }
+  private getArtifactFingerprint(): string {
+    const entries: string[] = [];
+    const visit = (current: string, relative: string) => {
+      for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+        const full = path.join(current, entry.name);
+        const childRelative = path.join(relative, entry.name).split(path.sep).join('/');
+        const stat = fs.lstatSync(full);
+        if (stat.isSymbolicLink()) {
+          throw new Error('SQLITE_ARTIFACT_ARCHIVE_UNSAFE: Symbolic links are not allowed in durable artifact directories.');
+        }
+        if (stat.isDirectory()) {
+          entries.push('D|' + childRelative);
+          visit(full, childRelative);
+        } else if (stat.isFile()) {
+          entries.push('F|' + childRelative + '|' + stat.size + '|' + stat.mtimeMs);
+        } else {
+          throw new Error('SQLITE_ARTIFACT_ARCHIVE_UNSAFE: Only regular files and directories may be snapshotted.');
+        }
+      }
+    };
+    for (const directory of this.artifactDirectories) {
+      if (fs.existsSync(directory.directory)) visit(directory.directory, directory.name);
+    }
+    entries.sort();
+    return computeSha256(Buffer.from(entries.join('\n'), 'utf8'));
+  }
   private getCurrentChangeSequence(): number {
     const row = this.db.db.prepare(
       'SELECT COALESCE(MAX(id), 0) AS seq FROM _ecosphere_snapshot_changes',
@@ -250,11 +278,13 @@ export class SqliteSnapshotPersistence {
       const sequenceValue = existing.metadata.snapshotchangeseq ?? existing.metadata.snapshotChangeSeq ?? '-1';
       this.lastSnapshotChangeSequence = Number.isFinite(Number(sequenceValue)) ? Number(sequenceValue) : -1;
       this.lastSchemaFingerprint = existing.metadata.snapshotschemafingerprint ?? null;
+      this.lastArtifactFingerprint = existing.metadata.snapshotartifactfingerprint ?? null;
       this.lastError = null;
       await this.restoreArtifactArchive();
       if (
         this.getCurrentChangeSequence() > this.lastSnapshotChangeSequence ||
-        this.getSchemaFingerprint() !== this.lastSchemaFingerprint
+        this.getSchemaFingerprint() !== this.lastSchemaFingerprint ||
+        this.getArtifactFingerprint() !== this.lastArtifactFingerprint
       ) {
         await this.flush();
       }
@@ -368,9 +398,11 @@ export class SqliteSnapshotPersistence {
     this.installMutationTriggers();
     const snapshotChangeSequence = this.getCurrentChangeSequence();
     const schemaFingerprint = this.getSchemaFingerprint();
+    const artifactFingerprint = this.getArtifactFingerprint();
     if (
       snapshotChangeSequence <= this.lastSnapshotChangeSequence &&
       schemaFingerprint === this.lastSchemaFingerprint &&
+      artifactFingerprint === this.lastArtifactFingerprint &&
       this.lastSha256 &&
       this.artifactArchiveSha256
     ) {
@@ -381,6 +413,10 @@ export class SqliteSnapshotPersistence {
     const artifactArchivePath = path.join(os.tmpdir(), `ecosphere-artifacts-${crypto.randomUUID()}.tar.gz`);
     try {
       const artifactArchive = this.createArtifactArchive(artifactArchivePath);
+      const archivedArtifactFingerprint = this.getArtifactFingerprint();
+      if (archivedArtifactFingerprint !== artifactFingerprint) {
+        throw new Error('SQLITE_ARTIFACT_ARCHIVE_RACE: An artifact changed while its archive was being created. Retry the snapshot.');
+      }
       const artifactBytes = fs.readFileSync(artifactArchivePath);
       const artifactObject = await this.storage.putObject({
         key: this.artifactArchiveKey,
@@ -394,6 +430,7 @@ export class SqliteSnapshotPersistence {
           sizeBytes: String(artifactArchive.sizeBytes),
           snapshotchangeseq: String(snapshotChangeSequence),
           snapshotschemafingerprint: schemaFingerprint,
+          snapshotartifactfingerprint: artifactFingerprint,
         },
       });
       if (artifactObject.sha256 !== artifactArchive.sha256 || artifactObject.sizeBytes !== artifactArchive.sizeBytes) {
@@ -439,6 +476,7 @@ export class SqliteSnapshotPersistence {
       this.lastUploadedAt = stored.uploadedAt;
       this.lastSnapshotChangeSequence = snapshotChangeSequence;
       this.lastSchemaFingerprint = schemaFingerprint;
+      this.lastArtifactFingerprint = artifactFingerprint;
       this.lastError = null;
       this.flushCount += 1;
       // Keep the mutation journal bounded. AUTOINCREMENT preserves the high-water
@@ -495,6 +533,7 @@ export class SqliteSnapshotPersistence {
       pendingChangeCount: this.getPendingChangeCount(),
       schemaFingerprint: this.lastSchemaFingerprint,
       schemaDriftPending: this.getSchemaFingerprint() !== this.lastSchemaFingerprint,
+      artifactChangesPending: this.getArtifactFingerprint() !== this.lastArtifactFingerprint,
     };
   }
 }
