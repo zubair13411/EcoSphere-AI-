@@ -360,6 +360,26 @@ const F19_SCHEMA_STATEMENTS: string[] = [
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE (project_id, source_module, source_record_id)
   )`,
+  `CREATE TABLE IF NOT EXISTS storage_object_manifest (
+    id TEXT PRIMARY KEY,
+    backend TEXT NOT NULL CHECK (backend IN ('local', 'gcs', 'neon')),
+    bucket_name TEXT,
+    object_key TEXT NOT NULL,
+    privacy_class TEXT NOT NULL CHECK (privacy_class IN ('private', 'public_derivative')),
+    content_type TEXT NOT NULL,
+    size_bytes BIGINT NOT NULL CHECK (size_bytes >= 0),
+    sha256 TEXT NOT NULL,
+    entity_type TEXT NOT NULL,
+    entity_id TEXT,
+    owner_uid TEXT,
+    metadata_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (backend, object_key)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_storage_manifest_entity
+    ON storage_object_manifest (entity_type, entity_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_storage_manifest_sha256
+    ON storage_object_manifest (sha256)`,
   `INSERT INTO f19_schema_migrations (version, description)
    VALUES ('${F19_MIGRATION_VERSION}', 'F19 Multi-Stakeholder Research & Collaboration Intelligence Portal PostgreSQL schema')
    ON CONFLICT (version) DO NOTHING`,
