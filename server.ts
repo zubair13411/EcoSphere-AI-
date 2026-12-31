@@ -180,7 +180,12 @@ async function bootstrap() {
       : requireObjectStorage
         ? gcsStorageConfigured || neonStorageConfigured
         : storageBackend === 'local' || gcsStorageConfigured || neonStorageConfigured;
-    const ready = Boolean(sqliteHealth.ok) && pgReady && storageConfigured;
+    const storageConnected = storageConfigured && (
+      requireObjectStorage && objectStorage.checkHealth
+        ? await objectStorage.checkHealth()
+        : true
+    );
+    const ready = Boolean(sqliteHealth.ok) && pgReady && storageConfigured && storageConnected;
 
     res.status(ready ? 200 : 503).json({
       ok: ready,
@@ -210,6 +215,7 @@ async function bootstrap() {
         required: requireGcs || requireObjectStorage,
         bucketName: objectStorage.bucketName,
         configured: storageConfigured,
+        connected: storageConnected,
         ...(isProd && storageBackend === 'local'
           ? { warning: 'ephemeral_local_storage_in_production' }
           : {}),
