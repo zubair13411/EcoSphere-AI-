@@ -7,6 +7,7 @@ import { createServer as createViteServer } from 'vite';
 import { BackendDatabase } from './src/server/db';
 import { TelemetryIngestionWorker } from './src/server/mqttWorker';
 import { PostgresCoreRepository } from './src/server/postgres/coreRepository';
+import { CollaborationPgDatabase } from './src/server/collaboration/pgDatabase';
 import { ProductionPgDatabase, resolvePostgresConnectionString } from './src/server/postgres/pgDatabase';
 import {
   InProcessRealtimeEventBus,
@@ -66,6 +67,7 @@ async function bootstrap() {
 
   let pg: ProductionPgDatabase | null = null;
   let pgCore: PostgresCoreRepository | null = null;
+  let collaborationPgDb: CollaborationPgDatabase | null = null;
   let eventBus: RealtimeEventBus = new InProcessRealtimeEventBus();
   if (pgConnStr) {
     pg = new ProductionPgDatabase({ connectionString: pgConnStr });
@@ -91,6 +93,8 @@ async function bootstrap() {
     }
 
     pgCore = new PostgresCoreRepository(pg);
+    collaborationPgDb = new CollaborationPgDatabase({ forceExternal: true });
+    await collaborationPgDb.ensureInitialized();
     eventBus = new PostgresRealtimeEventBus(pg);
   }
   await eventBus.start();
@@ -157,12 +161,15 @@ async function bootstrap() {
   app.get('/api/v1/health/ready', async (_req, res) => {
     const sqliteHealth = db.checkHealth();
     const pgHealth = pg ? await pg.healthCheck() : null;
+    const collaborationPgHealth = collaborationPgDb ? await collaborationPgDb.checkHealth() : null;
     const requirePg = (process.env.REQUIRE_POSTGRES_IN_PRODUCTION ?? 'false').trim().toLowerCase() === 'true';
     const requireGcs = (process.env.REQUIRE_GCS_IN_PRODUCTION ?? 'false').trim().toLowerCase() === 'true';
     const gcsBucketConfigured = Boolean(
       process.env.GCS_BUCKET_NAME?.trim() && !process.env.GCS_BUCKET_NAME.trim().startsWith('MY_'),
     );
-    const pgReady = requirePg ? Boolean(pgHealth?.ok && pgHealth.migrationCount > 0) : !pgHealth || pgHealth.ok;
+    const pgReady = requirePg
+      ? Boolean(pgHealth?.ok && pgHealth.migrationCount > 0 && collaborationPgHealth?.ok)
+      : (!pgHealth || pgHealth.ok) && (!collaborationPgHealth || collaborationPgHealth.ok);
     const storageConfigured = requireGcs
       ? storageBackend === 'gcs' && gcsBucketConfigured
       : storageBackend === 'local' || (storageBackend === 'gcs' && gcsBucketConfigured);
@@ -187,6 +194,9 @@ async function bootstrap() {
             latencyMs: pgHealth.latencyMs,
           }
         : { configured: false, required: requirePg },
+      collaborationPostgres: collaborationPgHealth
+        ? { ok: collaborationPgHealth.ok, version: collaborationPgHealth.version }
+        : { configured: false, required: requirePg },
       storage: {
         backend: storageBackend,
         requiredGcs: requireGcs,
@@ -205,6 +215,7 @@ async function bootstrap() {
       db,
       mqttWorker,
       pgCore: pgCore ?? undefined,
+      pgDb: collaborationPgDb ?? undefined,
       onTelemetryBroadcast: (measurement, alerts) => {
         if (eventBus.mode === 'postgres_outbox') {
           void eventBus.publish({
@@ -297,6 +308,7 @@ async function bootstrap() {
         firebaseProjectId: diag.firebaseProjectId || 'unconfigured',
         sqliteMode: db.checkHealth().journalMode,
         postgresDevicesHydrated,
+        collaborationPostgresMode: collaborationPgDb?.mode ?? 'unconfigured',
         mqttConfigured: diag.mqttConfigured,
         openAqConfigured: diag.openAqConfigured,
         copernicusConfigured: diag.copernicusConfigured,
@@ -311,6 +323,9 @@ async function bootstrap() {
       await wsController.close();
     }
     await eventBus.close();
+    if (collaborationPgDb) {
+      await collaborationPgDb.close();
+    }
     if (pg) {
       await pg.close();
     }
