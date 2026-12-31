@@ -390,7 +390,7 @@ function deriveS3SigningKey(secret: string, dateStamp: string, region: string): 
 }
 
 function normalizeAwsHeader(value: string): string {
-  return value.trim().replace(/\\s+/g, ' ');
+  return value.trim().replace(/\s+/g, ' ');
 }
 
 function sha256Hex(value: Buffer | string): string {
@@ -454,7 +454,7 @@ export class NeonObjectStorageAdapter implements ObjectStorageAdapter {
   }): Promise<Response> {
     const pathname = this.objectPath(input.key);
     const now = new Date();
-    const amzDate = now.toISOString().replace(/[:-]|\\.\\d{3}/g, '');
+    const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
     const dateStamp = amzDate.slice(0, 8);
     const body = input.body;
     const payloadHash = body ? sha256Hex(body) : sha256Hex(Buffer.alloc(0));
@@ -466,13 +466,13 @@ export class NeonObjectStorageAdapter implements ObjectStorageAdapter {
     if (input.cacheControl) headers['cache-control'] = input.cacheControl;
     for (const [key, value] of Object.entries(input.metadata ?? {})) {
       const safeKey = key.toLowerCase().replace(/[^a-z0-9-]/g, '-');
-      const safeValue = String(value).replace(/[\\r\\n]/g, ' ').slice(0, 1024);
+      const safeValue = String(value).replace(/[\r\n]/g, ' ').slice(0, 1024);
       headers['x-amz-meta-' + safeKey] = safeValue;
     }
     const signingHeaders: Record<string, string> = { ...headers, host: this.endpoint.host };
     const signedHeaderNames = Object.keys(signingHeaders).sort();
     const canonicalHeaders = signedHeaderNames
-      .map((name) => name + ':' + normalizeAwsHeader(signingHeaders[name]) + '\\n')
+      .map((name) => name + ':' + normalizeAwsHeader(signingHeaders[name]) + '\n')
       .join('');
     const signedHeaders = signedHeaderNames.join(';');
     const canonicalRequest = [
@@ -482,14 +482,14 @@ export class NeonObjectStorageAdapter implements ObjectStorageAdapter {
       canonicalHeaders,
       signedHeaders,
       payloadHash,
-    ].join('\\n');
+    ].join('\n');
     const scope = dateStamp + '/' + this.region + '/s3/aws4_request';
     const stringToSign = [
       'AWS4-HMAC-SHA256',
       amzDate,
       scope,
       sha256Hex(Buffer.from(canonicalRequest, 'utf8')),
-    ].join('\\n');
+    ].join('\n');
     const signature = hmacSha256(deriveS3SigningKey(this.secretAccessKey, dateStamp, this.region), stringToSign).toString('hex');
     const authorization =
       'AWS4-HMAC-SHA256 Credential=' + this.accessKeyId + '/' + scope +
@@ -582,7 +582,7 @@ export class NeonObjectStorageAdapter implements ObjectStorageAdapter {
     const key = sanitizeObjectKey(rawKey);
     const boundedTtl = Math.max(30, Math.min(3600, Math.round(expiresInSeconds)));
     const now = new Date();
-    const amzDate = now.toISOString().replace(/[:-]|\\.\\d{3}/g, '');
+    const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
     const dateStamp = amzDate.slice(0, 8);
     const scope = dateStamp + '/' + this.region + '/s3/aws4_request';
     const params: Array<[string, string]> = [
@@ -602,16 +602,16 @@ export class NeonObjectStorageAdapter implements ObjectStorageAdapter {
       'GET',
       pathname,
       canonicalQuery,
-      'host:' + this.endpoint.host + '\\n',
+      'host:' + this.endpoint.host + '\n',
       'host',
       'UNSIGNED-PAYLOAD',
-    ].join('\\n');
+    ].join('\n');
     const stringToSign = [
       'AWS4-HMAC-SHA256',
       amzDate,
       scope,
       sha256Hex(Buffer.from(canonicalRequest, 'utf8')),
-    ].join('\\n');
+    ].join('\n');
     const signature = hmacSha256(deriveS3SigningKey(this.secretAccessKey, dateStamp, this.region), stringToSign).toString('hex');
     return this.endpoint.origin + pathname + '?' + canonicalQuery + '&X-Amz-Signature=' + signature;
   }
