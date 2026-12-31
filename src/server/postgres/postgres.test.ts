@@ -142,6 +142,12 @@ test('PostgresCoreRepository supports users, devices, idempotent telemetry, roll
 
     const listed = await repo.listMeasurementsForDevice('dev-pg-001');
     assert.equal(listed.length, 1);
+    const recent = await repo.listRecentMeasurements(10);
+    assert.equal(recent.length, 1, 'Recent PostgreSQL telemetry should be readable');
+    assert.equal(recent[0].measurementId, 'seq-001');
+    const persistedAlerts = await repo.listAlertsForDevice('dev-pg-001');
+    assert.equal(persistedAlerts.length, 1, 'PostgreSQL alerts should be readable by device');
+    assert.equal(persistedAlerts[0].id, 'alert-pg-001');
 
     // Transactional rollback check
     await assert.rejects(async () => {
