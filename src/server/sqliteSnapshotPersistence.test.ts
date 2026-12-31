@@ -30,6 +30,9 @@ test('SQLite snapshot is uploaded, verified, restored, and preserves all existin
   try {
     db.db.exec('CREATE TABLE snapshot_probe (id TEXT PRIMARY KEY, payload TEXT NOT NULL)');
     db.db.prepare('INSERT INTO snapshot_probe (id, payload) VALUES (?, ?)').run('probe-1', 'persistent-value');
+    const artifactDir = db.satelliteArtifactsDir;
+    fs.mkdirSync(artifactDir, { recursive: true });
+    fs.writeFileSync(path.join(artifactDir, 'satellite-scene.bin'), Buffer.from([1, 2, 3, 4]));
     const persistence = new SqliteSnapshotPersistence(db, storage, {
       objectKey: 'system/sqlite/test-backend.sqlite',
       maxSnapshotBytes: 10 * 1024 * 1024,
@@ -50,6 +53,7 @@ test('SQLite snapshot is uploaded, verified, restored, and preserves all existin
   fs.rmSync(dbPath, { force: true });
   fs.rmSync(`${dbPath}-wal`, { force: true });
   fs.rmSync(`${dbPath}-shm`, { force: true });
+  fs.rmSync(path.join(dataDir, 'satellite-artifacts', 'satellite-scene.bin'), { force: true });
 
   const restored = await restoreSqliteSnapshotBeforeOpen(
     dbPath,
@@ -61,9 +65,13 @@ test('SQLite snapshot is uploaded, verified, restored, and preserves all existin
 
   const restartedDb = new BackendDatabase({ dbPath, storageDir: dataDir });
   try {
+    const restoredPersistence = new SqliteSnapshotPersistence(restartedDb, storage);
+    await restoredPersistence.initialize();
     const row = restartedDb.db.prepare('SELECT payload FROM snapshot_probe WHERE id = ?').get('probe-1') as { payload: string } | undefined;
     assert.equal(row?.payload, 'persistent-value');
     assert.equal(restartedDb.checkHealth().integrityOk, true);
+    assert.deepEqual(fs.readFileSync(path.join(restartedDb.satelliteArtifactsDir, 'satellite-scene.bin')), Buffer.from([1, 2, 3, 4]));
+    assert.equal(restoredPersistence.getStatus().artifactArchiveAvailable, true);
   } finally {
     restartedDb.close();
     fs.rmSync(root, { recursive: true, force: true });
