@@ -32,6 +32,7 @@ import {
   type TokenVerifierFn,
 } from './authMiddleware';
 import type { BackendDatabase, EvidenceBlobMetaRecord } from './db';
+import { PostgresCoreRepository } from './postgres/coreRepository';
 import type { TelemetryIngestionWorker } from './mqttWorker';
 import { buildOpenApiSpec } from './openapi';
 import {
@@ -85,6 +86,7 @@ export interface ApiRouterDeps {
   onTelemetryBroadcast?: (measurement: StoredMeasurementRecord, alerts: EnvironmentalAlertRecord[]) => void;
   onAlertBroadcast?: (alert: EnvironmentalAlertRecord) => void;
   pgDb?: CollaborationPgDatabase;
+  pgCore?: PostgresCoreRepository;
   blueprintExportsDir?: string;
   isDemoSandbox?: boolean;
 }
@@ -1341,13 +1343,38 @@ export function createApiV1Router(deps: ApiRouterDeps): Router {
   // --------------------------------------------------------------------------
   router.get('/monitoring/devices', async (req: Request, res: Response) => {
     const viewer = await resolveOptionalViewer(req);
-    const devices = db.listDevices().map((d) => sanitizeDeviceForViewer(d, viewer));
+    const deviceMap = new Map(db.listDevices().map((device) => [device.deviceId, device]));
+    if (deps.pgCore) {
+      try {
+        for (const device of await deps.pgCore.listDevices()) {
+          deviceMap.set(device.deviceId, device);
+        }
+      } catch {
+        res.status(503).json({
+          ok: false,
+          error: { code: 'POSTGRES_READ_FAILED', message: 'Device registry is temporarily unavailable.' },
+        });
+        return;
+      }
+    }
+    const devices = [...deviceMap.values()].map((d) => sanitizeDeviceForViewer(d, viewer));
     res.json({ ok: true, devices });
   });
 
   router.get('/monitoring/devices/:deviceId', async (req: Request, res: Response) => {
     const viewer = await resolveOptionalViewer(req);
-    const device = db.getDevice(req.params.deviceId);
+    let device = db.getDevice(req.params.deviceId);
+    if (!device && deps.pgCore) {
+      try {
+        device = (await deps.pgCore.getDeviceWithAuth(req.params.deviceId))?.device ?? null;
+      } catch {
+        res.status(503).json({
+          ok: false,
+          error: { code: 'POSTGRES_READ_FAILED', message: 'Device registry is temporarily unavailable.' },
+        });
+        return;
+      }
+    }
     if (!device) {
       res.status(404).json({ ok: false, error: { code: 'DEVICE_NOT_FOUND', message: 'Device not found.' } });
       return;
@@ -1363,8 +1390,30 @@ export function createApiV1Router(deps: ApiRouterDeps): Router {
       return;
     }
     const calibrations = db.listCalibrationRecords(device.deviceId);
-    const measurements = db.listMeasurements({ deviceId: device.deviceId, limit: 100 });
-    const alerts = db.listAlerts({ deviceId: device.deviceId });
+    const measurementMap = new Map(
+      db.listMeasurements({ deviceId: device.deviceId, limit: 100 }).map((measurement) => [measurement.id, measurement]),
+    );
+    const alertMap = new Map(
+      db.listAlerts({ deviceId: device.deviceId }).map((alert) => [alert.id, alert]),
+    );
+    if (deps.pgCore) {
+      try {
+        for (const measurement of await deps.pgCore.listMeasurementsForDevice(device.deviceId, 100)) {
+          measurementMap.set(measurement.id, measurement);
+        }
+        for (const alert of await deps.pgCore.listAlertsForDevice(device.deviceId, 100)) {
+          alertMap.set(alert.id, alert);
+        }
+      } catch {
+        res.status(503).json({
+          ok: false,
+          error: { code: 'POSTGRES_READ_FAILED', message: 'Device telemetry is temporarily unavailable.' },
+        });
+        return;
+      }
+    }
+    const measurements = [...measurementMap.values()].sort((a, b) => b.measuredAt.localeCompare(a.measuredAt)).slice(0, 100);
+    const alerts = [...alertMap.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     res.json({
       ok: true,
       device: sanitizeDeviceForViewer(device, viewer),
@@ -1379,7 +1428,7 @@ export function createApiV1Router(deps: ApiRouterDeps): Router {
     auth.authenticate,
     auth.requireVerifiedEmail,
     auth.requireRoles(['admin']),
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       const p = req.principal!;
       const b = req.body ?? {};
       const deviceName = typeof b.deviceName === 'string' ? b.deviceName.trim() : '';
@@ -1398,7 +1447,8 @@ export function createApiV1Router(deps: ApiRouterDeps): Router {
           ? b.deviceId.trim().replace(/[^a-zA-Z0-9_-]/g, '-')
           : `dev-${crypto.randomUUID().slice(0, 8)}`;
 
-      if (db.getDevice(deviceId)) {
+      const existingDevice = db.getDevice(deviceId) ?? (await deps.pgCore?.getDeviceWithAuth(deviceId))?.device;
+      if (existingDevice) {
         res.status(409).json({
           ok: false,
           error: { code: 'DEVICE_EXISTS', message: `Device "${deviceId}" is already registered.` },
@@ -1515,6 +1565,22 @@ export function createApiV1Router(deps: ApiRouterDeps): Router {
         });
       });
 
+      if (deps.pgCore) {
+        try {
+          await deps.pgCore.upsertUser({ uid: p.uid, email: p.email, displayName: p.displayName });
+          await deps.pgCore.saveDevice(device, cred.tokenHash);
+        } catch {
+          res.status(503).json({
+            ok: false,
+            error: {
+              code: 'POSTGRES_PERSISTENCE_FAILED',
+              message: 'Device was saved locally but PostgreSQL persistence could not be confirmed.',
+            },
+          });
+          return;
+        }
+      }
+
       res.status(201).json({
         ok: true,
         device,
@@ -1529,9 +1595,9 @@ export function createApiV1Router(deps: ApiRouterDeps): Router {
     auth.authenticate,
     auth.requireVerifiedEmail,
     auth.requireRoles(['admin']),
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       const p = req.principal!;
-      const device = db.getDevice(req.params.deviceId);
+      const device = db.getDevice(req.params.deviceId) ?? (await deps.pgCore?.getDeviceWithAuth(req.params.deviceId))?.device ?? null;
       if (!device) {
         res.status(404).json({ ok: false, error: { code: 'DEVICE_NOT_FOUND', message: 'Device not found.' } });
         return;
@@ -1577,6 +1643,18 @@ export function createApiV1Router(deps: ApiRouterDeps): Router {
           createdAt: nowIso,
         });
       });
+      if (deps.pgCore) {
+        try {
+          await deps.pgCore.upsertUser({ uid: p.uid, email: p.email, displayName: p.displayName });
+          await deps.pgCore.saveDevice(updated, cred.tokenHash);
+        } catch {
+          res.status(503).json({
+            ok: false,
+            error: { code: 'POSTGRES_PERSISTENCE_FAILED', message: 'Credential rotation was recorded locally but PostgreSQL persistence could not be confirmed.' },
+          });
+          return;
+        }
+      }
       res.json({
         ok: true,
         device: updated,
@@ -1591,9 +1669,9 @@ export function createApiV1Router(deps: ApiRouterDeps): Router {
     auth.authenticate,
     auth.requireVerifiedEmail,
     auth.requireRoles(['admin']),
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       const p = req.principal!;
-      const device = db.getDevice(req.params.deviceId);
+      const device = db.getDevice(req.params.deviceId) ?? (await deps.pgCore?.getDeviceWithAuth(req.params.deviceId))?.device ?? null;
       if (!device) {
         res.status(404).json({ ok: false, error: { code: 'DEVICE_NOT_FOUND', message: 'Device not found.' } });
         return;
@@ -1627,6 +1705,17 @@ export function createApiV1Router(deps: ApiRouterDeps): Router {
           createdAt: nowIso,
         });
       });
+      if (deps.pgCore && updated) {
+        try {
+          await deps.pgCore.saveDevice(updated, '');
+        } catch {
+          res.status(503).json({
+            ok: false,
+            error: { code: 'POSTGRES_PERSISTENCE_FAILED', message: 'Device was disabled locally but the revoked state could not be confirmed in PostgreSQL.' },
+          });
+          return;
+        }
+      }
       res.json({ ok: true, device: updated });
     },
   );
@@ -1671,7 +1760,18 @@ export function createApiV1Router(deps: ApiRouterDeps): Router {
     let authorized = false;
 
     if (deviceToken) {
-      const devCred = deviceId ? db.getDeviceWithCredentialHash(deviceId) : null;
+      let devCred = deviceId ? db.getDeviceWithCredentialHash(deviceId) : null;
+      if (!devCred && deviceId && deps.pgCore) {
+        try {
+          devCred = await deps.pgCore.getDeviceWithAuth(deviceId);
+        } catch {
+          res.status(503).json({
+            ok: false,
+            error: { code: 'POSTGRES_READ_FAILED', message: 'Device credential verification is temporarily unavailable.' },
+          });
+          return;
+        }
+      }
       if (devCred && devCred.device.operationalStatus === 'DISABLED') {
         res.status(403).json({
           ok: false,
@@ -1728,7 +1828,20 @@ export function createApiV1Router(deps: ApiRouterDeps): Router {
       return;
     }
 
-    if (!result.deduplicated && result.measurement) {
+    if (result.measurement && deps.pgCore) {
+      try {
+        await deps.pgCore.ingestMeasurementTransactional(result.measurement, result.createdAlerts ?? []);
+      } catch {
+        res.status(503).json({
+          ok: false,
+          error: {
+            code: 'POSTGRES_PERSISTENCE_FAILED',
+            message: 'Telemetry passed validation but PostgreSQL persistence failed. Retry with the same measurement ID; ingestion is idempotent.',
+          },
+        });
+        return;
+      }
+    } else if (!result.deduplicated && result.measurement) {
       deps.onTelemetryBroadcast?.(result.measurement, result.createdAlerts ?? []);
     }
 
@@ -1742,20 +1855,50 @@ export function createApiV1Router(deps: ApiRouterDeps): Router {
 
   router.get('/monitoring/measurements', async (req: Request, res: Response) => {
     const viewer = await resolveOptionalViewer(req);
-    const devicesById = new Map(db.listDevices().map((d) => [d.deviceId, d]));
-    const measurements = db
-      .listMeasurements({
-        deviceId: typeof req.query.deviceId === 'string' ? req.query.deviceId : undefined,
-        measurementType: typeof req.query.measurementType === 'string' ? req.query.measurementType : undefined,
-        fromIso: typeof req.query.from === 'string' ? req.query.from : undefined,
-        toIso: typeof req.query.to === 'string' ? req.query.to : undefined,
-        limit: req.query.limit ? Number(req.query.limit) : 120,
+    const deviceId = typeof req.query.deviceId === 'string' ? req.query.deviceId : undefined;
+    const measurementType = typeof req.query.measurementType === 'string' ? req.query.measurementType : undefined;
+    const fromIso = typeof req.query.from === 'string' ? req.query.from : undefined;
+    const toIso = typeof req.query.to === 'string' ? req.query.to : undefined;
+    const requestedLimit = req.query.limit ? Number(req.query.limit) : 120;
+    const limit = Number.isFinite(requestedLimit) ? Math.max(1, Math.min(500, Math.floor(requestedLimit))) : 120;
+
+    const deviceMap = new Map(db.listDevices().map((device) => [device.deviceId, device]));
+    const measurementMap = new Map(
+      db.listMeasurements({ deviceId, measurementType, fromIso, toIso, limit }).map((measurement) => [measurement.id, measurement]),
+    );
+    if (deps.pgCore) {
+      try {
+        for (const device of await deps.pgCore.listDevices()) {
+          deviceMap.set(device.deviceId, device);
+        }
+        const persistedMeasurements = deviceId
+          ? await deps.pgCore.listMeasurementsForDevice(deviceId, limit)
+          : await deps.pgCore.listRecentMeasurements(limit);
+        for (const measurement of persistedMeasurements) {
+          measurementMap.set(measurement.id, measurement);
+        }
+      } catch {
+        res.status(503).json({
+          ok: false,
+          error: { code: 'POSTGRES_READ_FAILED', message: 'Measurement history is temporarily unavailable.' },
+        });
+        return;
+      }
+    }
+
+    const measurements = [...measurementMap.values()]
+      .filter((measurement) => {
+        if (deviceId && measurement.deviceId !== deviceId) return false;
+        if (measurementType && measurement.measurementType !== measurementType) return false;
+        if (fromIso && measurement.measuredAt < fromIso) return false;
+        if (toIso && measurement.measuredAt > toIso) return false;
+        const device = deviceMap.get(measurement.deviceId);
+        return !device || device.privacyMode !== 'restricted_organization' || canViewRestrictedDevice(device, viewer);
       })
-      .filter((m) => {
-        const dev = devicesById.get(m.deviceId);
-        return !dev || dev.privacyMode !== 'restricted_organization' || canViewRestrictedDevice(dev, viewer);
-      })
-      .map((m) => (viewer ? m : { ...m, ownerUid: 'redacted' }));
+      .sort((a, b) => b.measuredAt.localeCompare(a.measuredAt))
+      .slice(0, limit)
+      .map((measurement) => (viewer ? measurement : { ...measurement, ownerUid: 'redacted' }));
+
     res.json({ ok: true, measurements });
   });
 
