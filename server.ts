@@ -9,7 +9,7 @@ import { TelemetryIngestionWorker } from './src/server/mqttWorker';
 import { PostgresCoreRepository } from './src/server/postgres/coreRepository';
 import { CollaborationPgDatabase } from './src/server/collaboration/pgDatabase';
 import { resolveObjectStorageAdapter } from './src/server/storage/objectStorage';
-import { restoreSqliteSnapshotBeforeOpen, SqliteSnapshotPersistence } from './src/server/sqliteSnapshotPersistence';
+import { createSqliteSnapshotWriteBarrier, restoreSqliteSnapshotBeforeOpen, SqliteSnapshotPersistence } from './src/server/sqliteSnapshotPersistence';
 import { ProductionPgDatabase, resolvePostgresConnectionString } from './src/server/postgres/pgDatabase';
 import {
   InProcessRealtimeEventBus,
@@ -175,45 +175,9 @@ async function bootstrap() {
 
   app.use('/api/v1', createCorsMiddleware());
 
-  // Mutating API responses are delayed until the whole synchronous SQLite state
-  // has been snapshotted and checksum-verified in Neon private object storage.
+  // Mutating API responses are delayed until the SQLite snapshot is durable in Neon.
   if (sqliteSnapshots) {
-    app.use('/api/v1', (req, res, next) => {
-      if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase())) {
-        next();
-        return;
-      }
-      const response = res as unknown as { end: (...args: any[]) => any; statusCode: number; removeHeader: (name: string) => void; setHeader: (name: string, value: string) => void };
-      const originalEnd = response.end.bind(res);
-      let ending = false;
-      response.end = (...args: any[]) => {
-        if (ending) return res;
-        ending = true;
-        void sqliteSnapshots.flush()
-          .then(() => originalEnd(...args))
-          .catch((error: unknown) => {
-            console.error(JSON.stringify({
-              event: 'sqlite_snapshot_flush_failed',
-              method: req.method,
-              path: req.path,
-              message: error instanceof Error ? error.message : 'Unknown snapshot persistence error',
-            }));
-            response.statusCode = 503;
-            response.removeHeader('Content-Length');
-            response.removeHeader('ETag');
-            response.setHeader('Content-Type', 'application/json; charset=utf-8');
-            originalEnd(JSON.stringify({
-              ok: false,
-              error: {
-                code: 'DURABLE_PERSISTENCE_FAILED',
-                message: 'The write could not be confirmed in durable storage. Please retry safely.',
-              },
-            }));
-          });
-        return res;
-      };
-      next();
-    });
+    app.use('/api/v1', createSqliteSnapshotWriteBarrier(sqliteSnapshots));
   }
 
   app.get('/api/v1/health/live', (_req, res) => {
