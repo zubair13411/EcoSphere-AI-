@@ -63,8 +63,9 @@ ENV PATH="${VIRTUAL_ENV}/bin:${PATH}"
 ENV PYTHON_EXECUTABLE=/opt/ecosphere-py/bin/python
 ENV ECOSPHERE_PYTHON_BIN=/opt/ecosphere-py/bin/python
 ENV F20_PYTHON_BIN=/opt/ecosphere-py/bin/python
-ENV PROJ_DATA=/opt/ecosphere-py/lib/python3.11/site-packages/pyproj/proj_dir/share/proj
-ENV PROJ_LIB=/opt/ecosphere-py/lib/python3.11/site-packages/pyproj/proj_dir/share/proj
+# Do not set PROJ_DATA/PROJ_LIB globally: Rasterio's PyPI wheel bundles
+# a PROJ database matched to its GDAL build, while pyproj locates its own
+# bundled database. A shared override makes their database schema versions conflict.
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 
