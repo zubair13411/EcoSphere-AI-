@@ -129,6 +129,38 @@ test('SQLite snapshot serializes concurrent flushes and keeps the last acknowled
   }
 });
 
+test('artifact-only filesystem changes trigger a new durable archive', async () => {
+  const root = createTempRoot();
+  const dataDir = path.join(root, 'data');
+  const dbPath = path.join(dataDir, 'ecosphere-backend.sqlite');
+  const storage = new LocalObjectStorageAdapter(path.join(root, 'objects'));
+  const db = new BackendDatabase({ dbPath, storageDir: dataDir });
+  const persistence = new SqliteSnapshotPersistence(db, storage, {
+    objectKey: 'system/sqlite/artifact-only.sqlite',
+    maxSnapshotBytes: 10 * 1024 * 1024,
+    maxArtifactArchiveBytes: 10 * 1024 * 1024,
+  });
+  try {
+    await persistence.initialize();
+    const flushCountBefore = persistence.getStatus().flushCount;
+    fs.writeFileSync(path.join(db.satelliteArtifactsDir, 'background-result.bin'), Buffer.from([9, 8, 7, 6]));
+    assert.equal(persistence.getStatus().artifactChangesPending, true);
+
+    const status = await persistence.flush();
+    assert.equal(status.flushCount, flushCountBefore + 1);
+    assert.equal(status.artifactChangesPending, false);
+
+    const archiveBytes = await storage.getObject('system/artifacts/ecosphere-artifacts.tar.gz');
+    const archivePath = path.join(root, 'artifact-only.tar.gz');
+    fs.writeFileSync(archivePath, archiveBytes);
+    const listing = execFileSync('tar', ['--list', '--gzip', '--file', archivePath], { encoding: 'utf8' });
+    assert.match(listing, /satellite-artifacts\/background-result\.bin/);
+  } finally {
+    db.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('SQLite snapshot restore fails closed on corrupted remote bytes', async () => {
   const storage = {
     backend: 'neon' as const,
