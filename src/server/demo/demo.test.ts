@@ -87,6 +87,10 @@ describe('EcoSphere AI Showcase Demo System', () => {
   });
 
   it('manages demo session lifecycle via HTTP endpoints with CSRF protection and isolation', async () => {
+    // Production may skip external PostgreSQL migrations because its schema is pre-applied.
+    // Demo sessions use isolated in-memory PGlite and must still initialize their own schema.
+    const previousRunMigrations = process.env.RUN_DATABASE_MIGRATIONS;
+    process.env.RUN_DATABASE_MIGRATIONS = 'false';
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ecosphere-demo-http-'));
     const store = new DemoSandboxStore(tmpRoot);
     const app = express();
@@ -256,6 +260,11 @@ describe('EcoSphere AI Showcase Demo System', () => {
       assert.equal(store.get(resetJson.sessionId), null);
       assert.ok(store.get(sidB));
     } finally {
+      if (previousRunMigrations === undefined) {
+        delete process.env.RUN_DATABASE_MIGRATIONS;
+      } else {
+        process.env.RUN_DATABASE_MIGRATIONS = previousRunMigrations;
+      }
       await store.destroyAll();
       server.close();
       fs.rmSync(tmpRoot, { recursive: true, force: true });
