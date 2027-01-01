@@ -99,7 +99,7 @@ function setupMqttEnv() {
 
   const worker = new TelemetryIngestionWorker(
     db,
-    (m, alerts) => accepted.push({ m, alerts }),
+    (m, alerts) => { accepted.push({ m, alerts }); },
     {
       brokerUrl: 'mqtts://user:supersecret@broker.example.test:8883',
       topicPattern: 'ecosphere/devices/+/telemetry',
