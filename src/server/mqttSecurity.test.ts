@@ -42,9 +42,19 @@ class FakeMqttClient extends EventEmitter {
     return this;
   }
 
-  emitMessage(topic: string, payload: string | Record<string, unknown>): void {
-    const text = typeof payload === 'string' ? payload : JSON.stringify(payload);
-    this.emit('message', topic, Buffer.from(text, 'utf8'));
+  emitMessage(topic: string, payload: string | Record<string, unknown>, qos = 1): void {
+    const body = Buffer.from(typeof payload === 'string' ? payload : JSON.stringify(payload), 'utf8');
+    const customHandleAcks = this.lastOptions?.customHandleAcks as
+      | ((topic: string, payload: Buffer, packet: { qos: number }, callback: (error: Error | number, code?: number) => void) => void)
+      | undefined;
+    if (qos > 0 && customHandleAcks) {
+      customHandleAcks(topic, body, { qos }, (error, code) => {
+        if (error instanceof Error || error !== 0 || (code !== undefined && code !== 0)) return;
+        this.emit('message', topic, body, { qos });
+      });
+      return;
+    }
+    this.emit('message', topic, body, { qos });
   }
 }
 
