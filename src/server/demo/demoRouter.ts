@@ -29,8 +29,27 @@ export interface DemoRouterOptions {
 export function createDemoRouter(options: DemoRouterOptions = {}): Router {
   const router = express.Router();
   const store = options.demoStore ?? new DemoSandboxStore();
+  // Prevent simultaneous PGlite WASM initialization spikes from taking down
+  // the single 512 MiB production instance.
+  let sessionCreationTail: Promise<void> = Promise.resolve();
 
   async function createSandboxSession(req: Request, res: Response): Promise<DemoSandboxInstance> {
+    let releaseCreation!: () => void;
+    const previousCreation = sessionCreationTail;
+    sessionCreationTail = new Promise<void>((resolve) => {
+      releaseCreation = resolve;
+    });
+    await previousCreation;
+
+    try {
+      await store.reserveSlot();
+      return await createSandboxSessionLocked(req, res);
+    } finally {
+      releaseCreation();
+    }
+  }
+
+  async function createSandboxSessionLocked(req: Request, res: Response): Promise<DemoSandboxInstance> {
     const sessionId = store.generateSessionId();
     const internalToken = `demo_tok_${crypto.randomBytes(24).toString('hex')}`;
     const storageDir = path.join(store['rootDir'], sessionId);
@@ -43,6 +62,7 @@ export function createDemoRouter(options: DemoRouterOptions = {}): Router {
 
     const pgDb = new CollaborationPgDatabase({
       inMemory: true,
+      temporaryDisk: true,
       storageDir,
     });
 

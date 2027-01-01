@@ -213,6 +213,13 @@ export class ProductionPgDatabase implements PgQueryable {
         'PostgreSQL configuration missing. Provide DATABASE_URL / PGHOST+PGDATABASE+PGUSER or explicit pglitePath for embedded testing.',
       );
     }
+
+    this.pool?.on('error', (error: Error) => {
+      console.error('[postgres] idle pool client error:', {
+        code: (error as Error & { code?: string }).code ?? 'UNKNOWN',
+        message: error.message.slice(0, 240),
+      });
+    });
   }
 
   async query<T = Record<string, unknown>>(
@@ -250,6 +257,15 @@ export class ProductionPgDatabase implements PgQueryable {
   async transaction<T>(fn: (tx: PgQueryable) => Promise<T>): Promise<T> {
     if (this.pool) {
       const client = await this.pool.connect();
+      let clientError: Error | undefined;
+      const onClientError = (error: Error) => {
+        clientError = error;
+        console.error('[postgres] transaction connection lost:', {
+          code: (error as Error & { code?: string }).code ?? 'UNKNOWN',
+          message: error.message.slice(0, 240),
+        });
+      };
+      client.on('error', onClientError);
       try {
         await client.query('BEGIN');
         const tx: PgQueryable = {
@@ -265,10 +281,11 @@ export class ProductionPgDatabase implements PgQueryable {
         await client.query('COMMIT');
         return result;
       } catch (err) {
-        await client.query('ROLLBACK');
+        await client.query('ROLLBACK').catch(() => {});
         throw err;
       } finally {
-        client.release();
+        client.off('error', onClientError);
+        client.release(clientError);
       }
     }
 
@@ -516,6 +533,28 @@ export class ProductionPgDatabase implements PgQueryable {
     if (this.pool) {
       const client = await this.pool.connect();
       this.listenClient = client;
+      let clientReleased = false;
+      const releaseClient = (error?: Error) => {
+        if (clientReleased) return;
+        clientReleased = true;
+        if (this.listenClient === client) this.listenClient = null;
+        try {
+          client.release(error);
+        } catch {
+          // The pool may already have discarded a broken socket.
+        }
+      };
+      const onClientError = (error: Error) => {
+        console.error('[postgres] realtime LISTEN connection lost:', {
+          code: (error as Error & { code?: string }).code ?? 'UNKNOWN',
+          message: error.message.slice(0, 240),
+        });
+        // A checked-out pg client must have an error listener. Otherwise
+        // PostgreSQL restarts/administrator disconnects emit an uncaught error
+        // and terminate the entire API process.
+        releaseClient(error);
+      };
+      client.on('error', onClientError);
       const handler = (notification: pg.Notification) => {
         if (notification.channel !== 'ecosphere_realtime' || !notification.payload) return;
         try {
@@ -529,13 +568,14 @@ export class ProductionPgDatabase implements PgQueryable {
 
       return async () => {
         client.off('notification', handler);
+        client.off('error', onClientError);
+        if (clientReleased) return;
         try {
           await client.query('UNLISTEN ecosphere_realtime');
         } catch {
           // ignore on close
         }
-        client.release();
-        if (this.listenClient === client) this.listenClient = null;
+        releaseClient();
       };
     }
 

@@ -390,6 +390,8 @@ export interface CollaborationPgDatabaseOptions {
   storageDir?: string;
   inMemory?: boolean;
   forceExternal?: boolean;
+  /** Use disposable per-session filesystem storage for an isolated demo PGlite instance. */
+  temporaryDisk?: boolean;
 }
 
 /**
@@ -431,6 +433,9 @@ export class CollaborationPgDatabase implements PgExecutor {
 
     if (options.inMemory) {
       this.mode = 'pglite-memory';
+      if (options.temporaryDisk && options.storageDir) {
+        this.pgDataPath = path.join(this.storageDir, 'pglite-data');
+      }
     } else if (hasExternalEnv || options.forceExternal) {
       this.mode = 'pg-external';
     } else {
@@ -465,6 +470,13 @@ export class CollaborationPgDatabase implements PgExecutor {
       this.pgDataPath = path.join(baseDataDir, 'f19-postgres');
     }
 
+    this.pool?.on('error', (error: Error) => {
+      console.error('[f19-pg] idle pool client error:', {
+        code: (error as Error & { code?: string }).code ?? 'UNKNOWN',
+        message: error.message.slice(0, 240),
+      });
+    });
+
     if (!options.inMemory || options.storageDir) {
       fs.mkdirSync(this.storageDir, { recursive: true });
     }
@@ -488,7 +500,19 @@ export class CollaborationPgDatabase implements PgExecutor {
   private async openEmbeddedPglite(allowReset: boolean): Promise<void> {
     if (this.mode === 'pglite-memory') {
       if (!this.pglite) {
-        this.pglite = new PGlite();
+        // Demo sessions are isolated and disposable. Store their PostgreSQL
+        // data pages on the Node filesystem instead of PGlite's in-memory FS;
+        // keep the package's validated default WASM startup configuration.
+        if (this.pgDataPath) {
+          if (!this.isPgDataDirIntact(this.pgDataPath)) {
+            this.resetEmbeddedPgDataDir(this.pgDataPath);
+          } else {
+            fs.mkdirSync(this.pgDataPath, { recursive: true });
+          }
+          this.pglite = new PGlite(this.pgDataPath);
+        } else {
+          this.pglite = new PGlite();
+        }
       }
       await this.pglite.waitReady;
       return;
@@ -620,6 +644,15 @@ export class CollaborationPgDatabase implements PgExecutor {
   private async runInTransactionInternal<R>(fn: (tx: PgExecutor) => Promise<R>): Promise<R> {
     if (this.pool) {
       const client = await this.pool.connect();
+      let clientError: Error | undefined;
+      const onClientError = (error: Error) => {
+        clientError = error;
+        console.error('[f19-pg] transaction connection lost:', {
+          code: (error as Error & { code?: string }).code ?? 'UNKNOWN',
+          message: error.message.slice(0, 240),
+        });
+      };
+      client.on('error', onClientError);
       try {
         await client.query('BEGIN');
         const result = await fn({
@@ -634,7 +667,8 @@ export class CollaborationPgDatabase implements PgExecutor {
         await client.query('ROLLBACK').catch(() => {});
         throw err;
       } finally {
-        client.release();
+        client.off('error', onClientError);
+        client.release(clientError);
       }
     }
     if (this.pglite) {

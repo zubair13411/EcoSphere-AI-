@@ -9,7 +9,9 @@ import type { AuthenticatedPrincipal } from '../types';
 
 export const DEMO_COOKIE_NAME = 'ecosphere_demo_sid';
 export const DEMO_SESSION_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours idle TTL
-export const DEMO_MAX_ACTIVE_SESSIONS = 200;
+// Each active demo includes an isolated SQLite DB and a PostgreSQL WASM sandbox.
+// Keep the production cap small enough for Render's 512 MiB container.
+export const DEMO_MAX_ACTIVE_SESSIONS = process.env.NODE_ENV === 'production' ? 1 : 200;
 export const DEMO_MAX_MUTATIONS_PER_SESSION = 180;
 export const DEMO_SANDBOX_ROOT_DIR = path.join(os.tmpdir(), 'ecosphere-demo-sandboxes');
 
@@ -175,8 +177,8 @@ export class DemoSandboxStore {
     return inst;
   }
 
-  async put(inst: DemoSandboxInstance): Promise<void> {
-    if (this.sessions.size >= DEMO_MAX_ACTIVE_SESSIONS && !this.sessions.has(inst.sessionId)) {
+  async reserveSlot(): Promise<void> {
+    while (this.sessions.size >= DEMO_MAX_ACTIVE_SESSIONS) {
       let oldestId: string | null = null;
       let oldestAccess = Infinity;
       for (const [id, entry] of this.sessions.entries()) {
@@ -185,9 +187,14 @@ export class DemoSandboxStore {
           oldestId = id;
         }
       }
-      if (oldestId) {
-        await this.destroy(oldestId);
-      }
+      if (!oldestId) return;
+      await this.destroy(oldestId);
+    }
+  }
+
+  async put(inst: DemoSandboxInstance): Promise<void> {
+    if (!this.sessions.has(inst.sessionId)) {
+      await this.reserveSlot();
     }
     this.sessions.set(inst.sessionId, inst);
   }
