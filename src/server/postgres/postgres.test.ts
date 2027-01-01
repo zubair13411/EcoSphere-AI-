@@ -404,7 +404,10 @@ test('PostgreSQL LISTEN client errors are handled and reconnect with durable out
   assert.deepEqual(firstClient.queries, ['LISTEN ecosphere_realtime']);
   firstClient.emit('error', new Error('terminating connection due to administrator command'));
 
-  await new Promise((resolve) => setTimeout(resolve, 1_150));
+  const reconnectDeadline = Date.now() + 5_000;
+  while (connectCount < 2 && Date.now() < reconnectDeadline) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
 
   assert.equal(connectCount, 2, 'Listener should reconnect after the disconnected client is released.');
   assert.deepEqual(secondClient.queries, ['LISTEN ecosphere_realtime']);
