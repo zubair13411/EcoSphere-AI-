@@ -160,20 +160,43 @@ test('Open Environmental Research Hub (F15) Repository, Security & API Integrati
       const unauthSavedRes = await fetch(`${url}/api/v1/research/my/saved-items`);
       assert.equal(unauthSavedRes.status, 401);
 
-      // 4. Member (non-researcher) cannot submit resource
+      // 4. Verified member can submit a research resource for independent review
       const memSubRes = await fetch(`${url}/api/v1/research/submissions`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok-member' },
         body: JSON.stringify({
           type: 'article',
-          title: 'Unauthorized Submission',
-          authors: ['Member'],
-          abstract: 'Should fail',
+          title: 'Community River Quality Observation',
+          authors: ['Community Member'],
+          abstract: 'A field observation with documented location and sampling date.',
           licence: 'CC-BY-4.0',
           rightsConfirmed: true,
         }),
       });
-      assert.equal(memSubRes.status, 403);
+      const memSubJson = await (memSubRes.json() as Promise<any>);
+      assert.equal(memSubRes.status, 201);
+      assert.equal(memSubJson.submission.status, 'SUBMITTED');
+
+      const adminOwnSubRes = await fetch(`${url}/api/v1/research/submissions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok-admin' },
+        body: JSON.stringify({
+          type: 'report',
+          title: 'Admin Authored Research Report',
+          authors: ['Hub Admin'],
+          abstract: 'Admin-authored item that must be reviewed by another administrator.',
+          licence: 'CC-BY-4.0',
+          rightsConfirmed: true,
+        }),
+      });
+      const adminOwnSub = await (adminOwnSubRes.json() as Promise<any>);
+      assert.equal(adminOwnSubRes.status, 201);
+      const adminSelfReviewRes = await fetch(`${url}/api/v1/research/admin/submissions/${adminOwnSub.submission.id}/review`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok-admin' },
+        body: JSON.stringify({ decision: 'PUBLISHED', reviewerNotes: 'Self approval attempt' }),
+      });
+      assert.equal(adminSelfReviewRes.status, 403);
 
       // 5. Researcher submits a downloadable dataset -> status SUBMITTED
       const sciSubRes = await fetch(`${url}/api/v1/research/submissions`, {
