@@ -580,10 +580,24 @@ export async function fetchOpenAqProvider(
 
     const latestPayloads = await Promise.allSettled(
       locations.map(async (location) => {
-        const payload = (await safeFetchJson(
-          'https://api.openaq.org/v3/locations/' + location.id + '/latest?limit=100',
-          { headers, fetchImpl, maxRetries: 1 },
-        )) as {
+        const [sensorPayload, latestPayload] = await Promise.all([
+          safeFetchJson(
+            'https://api.openaq.org/v3/locations/' + location.id + '/sensors',
+            { headers, fetchImpl, maxRetries: 1 },
+          ),
+          safeFetchJson(
+            'https://api.openaq.org/v3/locations/' + location.id + '/latest?limit=100',
+            { headers, fetchImpl, maxRetries: 1 },
+          ),
+        ]);
+        const sensorData = sensorPayload as {
+          results?: Array<{
+            id?: number;
+            name?: string;
+            parameter?: { name?: string; displayName?: string | null; units?: string };
+          }>;
+        };
+        const latestData = latestPayload as {
           results?: Array<{
             datetime?: { utc?: string };
             value?: number;
@@ -592,7 +606,11 @@ export async function fetchOpenAqProvider(
             locationsId?: number;
           }>;
         };
-        return { location, results: payload.results ?? [] };
+        return {
+          location,
+          sensors: sensorData.results ?? [],
+          results: latestData.results ?? [],
+        };
       }),
     );
 
@@ -600,9 +618,9 @@ export async function fetchOpenAqProvider(
     let locationsWithData = 0;
     for (const result of latestPayloads) {
       if (result.status !== 'fulfilled') continue;
-      const { location, results } = result.value;
+      const { location, sensors: sensorRecords, results } = result.value;
       const sensors = new Map(
-        (location.sensors ?? [])
+        (sensorRecords ?? [])
           .filter((sensor) => Number.isInteger(sensor.id))
           .map((sensor) => [Number(sensor.id), sensor]),
       );
