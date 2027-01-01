@@ -3,6 +3,8 @@ import {
   getAuth,
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   sendEmailVerification,
@@ -134,6 +136,17 @@ export async function signInWithGooglePopup(): Promise<User> {
   const auth = getFirebaseAuth();
   const cred = await signInWithPopup(auth, googleAuthProvider);
   return cred.user;
+}
+
+export async function signInWithGoogleRedirect(): Promise<void> {
+  const auth = getFirebaseAuth();
+  await signInWithRedirect(auth, googleAuthProvider);
+}
+
+export async function getGoogleRedirectUser(): Promise<User | null> {
+  const auth = getFirebaseAuth();
+  const result = await getRedirectResult(auth);
+  return result?.user ?? null;
 }
 
 export async function signInWithFirebaseEmail(email: string, password: string): Promise<User> {

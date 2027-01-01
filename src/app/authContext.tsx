@@ -26,6 +26,8 @@ import {
   sendFirebasePasswordReset,
   signInWithFirebaseEmail,
   signInWithGooglePopup,
+  signInWithGoogleRedirect,
+  getGoogleRedirectUser,
   signOutFirebaseUser,
   signUpWithFirebaseEmail,
   syncUserDocumentToFirestore,
@@ -355,11 +357,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const unsub = onAuthStateChanged(auth, (user) => {
         void hydrateFromFirebaseUser(user);
       });
+      void getGoogleRedirectUser()
+        .then((user) => {
+          if (user) void hydrateFromFirebaseUser(user);
+        })
+        .catch((err) => {
+          pushToast({
+            tone: 'error',
+            message: formatFirebaseErrorMessage(err),
+          });
+        });
       return () => unsub();
     } catch {
       return undefined;
     }
-  }, [hydrateFromFirebaseUser, providerCapabilities.isConfigured]);
+  }, [hydrateFromFirebaseUser, providerCapabilities.isConfigured, pushToast]);
 
   const refreshBackendPrincipal = useCallback(async () => {
     try {
@@ -680,7 +692,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
     }
     try {
-      const user = await signInWithGooglePopup();
+      let user: FirebaseUser;
+      try {
+        user = await signInWithGooglePopup();
+      } catch (err) {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code)
+            : '';
+        const shouldUseRedirectFallback = [
+          'auth/popup-blocked',
+          'auth/popup-closed-by-user',
+          'auth/cancelled-popup-request',
+          'auth/web-storage-unsupported',
+        ].includes(code);
+        if (!shouldUseRedirectFallback) throw err;
+        await signInWithGoogleRedirect();
+        return { ok: true, redirectTo: '/app' };
+      }
       await hydrateFromFirebaseUser(user);
       setManualSignOutRedirect(null);
       pushToast({
