@@ -1355,6 +1355,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           personaKey: effectivePersonaKey,
           persona,
           isAuthenticated,
+          googleRedirectComplete,
           firebaseUid: isShowcaseActive ? null : realSession?.uid ?? null,
           emailVerified: isShowcaseActive ? false : realSession?.emailVerified ?? false,
           roles,
