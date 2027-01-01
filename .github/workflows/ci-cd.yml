@@ -45,6 +45,8 @@ jobs:
         run: |
           npx tsx --test \
             src/server/backend.test.ts \
+            src/server/waste/waste.test.ts \
+            src/server/research/research.test.ts \
             src/server/iot/iot.test.ts \
             src/server/phase01.test.ts \
             src/server/mqttSecurity.test.ts \
