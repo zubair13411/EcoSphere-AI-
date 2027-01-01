@@ -79,7 +79,7 @@ export const VerificationReviewDetailPage: React.FC = () => {
   const handleSubmitReview = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isAuthor) {
-      setErrorMsg('Self-review prevention: Report author cannot review their own submission.');
+      setErrorMsg('A separate reviewer must complete this report so the verification decision remains independent.');
       return;
     }
     if (!explanation.trim()) {
@@ -161,7 +161,7 @@ export const VerificationReviewDetailPage: React.FC = () => {
 
         {errorMsg && <Alert tone="error" title="Review Error" message={errorMsg} />}
         {successMsg && <Alert tone="success" title="Success" message={successMsg} />}
-        {isAuthor && <Alert tone="warning" title="Self-Review Blocked" message="You are the author of this report. Separation of duties prevents self-review." />}
+        {isAuthor && <Alert tone="warning" title="Independent Review Required" message="This report is yours. A separate reviewer must complete the verification so the outcome stays independent." />}
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 space-y-6">
