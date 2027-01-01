@@ -461,6 +461,19 @@ export class CollaborationPgDatabase implements PgExecutor {
             max: Number.isFinite(poolMax) && poolMax > 0 ? poolMax : 10,
             idleTimeoutMillis: 30_000,
           });
+      if (this.pool) {
+        this.pool.on('error', (error: Error) => {
+          const code =
+            typeof (error as NodeJS.ErrnoException).code === 'string'
+              ? (error as NodeJS.ErrnoException).code
+              : undefined;
+          console.error(JSON.stringify({
+            event: 'f19_postgres_pool_idle_client_error',
+            message: 'An idle F19 PostgreSQL pool connection was disconnected unexpectedly.',
+            code,
+          }));
+        });
+      }
     } else if (this.mode === 'pglite-embedded') {
       this.pgDataPath = path.join(baseDataDir, 'f19-postgres');
     }
