@@ -123,6 +123,89 @@ test('Waste photo analysis sends the actual image to Gemini and validates model 
   );
 });
 
+
+test('Waste photo analysis retries transient Gemini capacity responses before succeeding', async () => {
+  const pngBase64 = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 1]).toString('base64');
+  let attempts = 0;
+  const result = await classifyWasteImage(
+    { imageBase64: pngBase64, mimeType: 'image/png' },
+    {
+      apiKey: 'unit-test-secret',
+      retryDelayMs: 0,
+      fetchImpl: async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return new Response(JSON.stringify({ error: { status: 'UNAVAILABLE' } }), { status: 503 });
+        }
+        return new Response(JSON.stringify({
+          candidates: [{ content: { parts: [{ text: JSON.stringify({
+            category: 'Glass',
+            confidence: 0.93,
+            description: 'A clear glass jar is visible.',
+            visibleMaterials: ['glass'],
+            materialBreakdown: [{ material: 'glass', percentage: 100 }],
+            alternatives: [],
+          }) }] } }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      },
+    },
+  );
+
+  assert.equal(attempts, 2);
+  assert.equal(result.category, 'Glass');
+  assert.equal(result.isDemo, false);
+});
+
+test('Waste photo analysis returns a specific, bounded diagnostic after Gemini capacity retries', async () => {
+  const pngBase64 = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 1]).toString('base64');
+  let attempts = 0;
+  await assert.rejects(
+    () => classifyWasteImage(
+      { imageBase64: pngBase64, mimeType: 'image/png' },
+      {
+        apiKey: 'unit-test-secret',
+        retryDelayMs: 0,
+        fetchImpl: async () => {
+          attempts += 1;
+          return new Response(JSON.stringify({ error: { status: 'UNAVAILABLE', message: 'private upstream message' } }), { status: 503 });
+        },
+      },
+    ),
+    (error: unknown) => {
+      assert.ok(error instanceof WasteImageAnalysisError);
+      assert.equal(error.code, 'GEMINI_CAPACITY_UNAVAILABLE');
+      assert.equal(error.httpStatus, 503);
+      assert.equal(error.diagnostics.providerStatus, 503);
+      assert.equal(error.diagnostics.providerCode, 'UNAVAILABLE');
+      assert.equal(error.diagnostics.attempts, 3);
+      assert.ok(!error.message.includes('private upstream message'));
+      return true;
+    },
+  );
+  assert.equal(attempts, 3);
+});
+
+test('Waste photo analysis distinguishes unavailable model configuration from transient service capacity', async () => {
+  const pngBase64 = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 1]).toString('base64');
+  await assert.rejects(
+    () => classifyWasteImage(
+      { imageBase64: pngBase64, mimeType: 'image/png' },
+      {
+        apiKey: 'unit-test-secret',
+        fetchImpl: async () => new Response(JSON.stringify({ error: { status: 'NOT_FOUND' } }), { status: 404 }),
+      },
+    ),
+    (error: unknown) => {
+      assert.ok(error instanceof WasteImageAnalysisError);
+      assert.equal(error.code, 'GEMINI_MODEL_UNAVAILABLE');
+      assert.equal(error.diagnostics.providerStatus, 404);
+      assert.equal(error.diagnostics.providerCode, 'NOT_FOUND');
+      assert.equal(error.diagnostics.attempts, 1);
+      return true;
+    },
+  );
+});
+
 test('Smart Waste Management Assistant (F14) Engine, Repository & API Integration', async (t) => {
   const tmpDir = path.resolve(process.cwd(), '.ecosphere-data-test-waste');
   if (fs.existsSync(tmpDir)) {
