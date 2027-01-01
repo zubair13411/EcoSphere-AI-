@@ -62,6 +62,7 @@ export function createDemoRouter(options: DemoRouterOptions = {}): Router {
 
     const pgDb = new CollaborationPgDatabase({
       inMemory: true,
+      temporaryDisk: true,
       storageDir,
     });
 
