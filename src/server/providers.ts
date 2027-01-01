@@ -546,7 +546,7 @@ export async function fetchOpenAqProvider(): Promise<ProviderFetchResult> {
       providerName: 'OpenAQ v3 Global Network',
       status: 'CONFIGURATION_REQUIRED',
       statusCode: 'OPENAQ_API_KEY_MISSING',
-      message: 'OpenAQ v3 requires server environment variable OPENAQ_API_KEY. Set it in runtime secrets to enable live station ingestion.',
+      message: 'OpenAQ v3 is an optional live-station source. Add OPENAQ_API_KEY to the Render service Environment to activate it; the configured Open-Meteo/CAMS source remains available for air-quality data.',
       attribution,
       fetchedAt,
       readings: [],
@@ -602,7 +602,7 @@ export function getCopernicusProviderStatus(): ProviderFetchResult {
       status: 'CONFIGURATION_REQUIRED',
       statusCode: 'COPERNICUS_CREDENTIALS_MISSING',
       message:
-        'Public Sentinel-2 L2A STAC catalogue search is active; raster pixel processing requires server credentials COPERNICUS_CLIENT_ID and COPERNICUS_CLIENT_SECRET.',
+        'Sentinel-2 L2A scene discovery is active. Add COPERNICUS_CLIENT_ID and COPERNICUS_CLIENT_SECRET to the Render service Environment to enable authenticated raster processing.',
       attribution,
       fetchedAt,
       readings: [],
