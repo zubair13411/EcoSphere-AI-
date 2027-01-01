@@ -45,11 +45,15 @@ test('OpenAQ provider fetches latest station readings and maps sensor metadata',
             id: 2178,
             name: 'Test monitoring station',
             coordinates: { latitude: 23.8103, longitude: 90.4125 },
-            sensors: [{
-              id: 3920,
-              name: 'pm25 ug/m3',
-              parameter: { name: 'pm25', displayName: 'PM2.5', units: 'µg/m³' },
-            }],
+          }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.endsWith('/v3/locations/2178/sensors')) {
+        return new Response(JSON.stringify({
+          results: [{
+            id: 3920,
+            name: 'pm25 ug/m3',
+            parameter: { name: 'pm25', displayName: 'PM2.5', units: 'µg/m³' },
           }],
         }), { status: 200, headers: { 'Content-Type': 'application/json' } });
       }
@@ -77,7 +81,8 @@ test('OpenAQ provider fetches latest station readings and maps sensor metadata',
   assert.equal(result.readings[0].lat, 23.8103);
   assert.equal(result.readings[0].lng, 90.4125);
   assert.equal(result.readings[0].dataOrigin, 'OFFICIAL_EXTERNAL_DATA');
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
+  assert.ok(calls.some((url) => url.endsWith('/v3/locations/2178/sensors')));
 });
 
 test('OpenAQ provider reports required configuration without making an upstream request', async () => {
