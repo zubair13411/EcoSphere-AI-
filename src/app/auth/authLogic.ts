@@ -105,7 +105,7 @@ export function detectAppletFirebaseConfig(
       supportsAccountDeletion: true,
       supportsGoogleSignIn: true,
       statusNotice:
-        'Firebase Authentication is live for Google Sign-In and Email/Password sessions synchronized with the EcoSphere backend.',
+        'Firebase web app configuration is present. Google provider enablement, authorized domains, and backend account verification are checked during sign-in.',
       requiredConfigKeys: REQUIRED_FIREBASE_ENV_KEYS,
     };
   }
