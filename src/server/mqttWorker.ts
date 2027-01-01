@@ -31,7 +31,7 @@ export async function handleMqttMessageBeforeAck(
 ): Promise<void> {
   try {
     await processMessage(topic, payload.toString('utf8'));
-    acknowledge(0);
+    acknowledge(0, 0);
   } catch (error) {
     const failure = error instanceof Error ? error : new Error('MQTT_MESSAGE_PERSISTENCE_FAILED');
     acknowledge(failure);
