@@ -390,8 +390,6 @@ export interface CollaborationPgDatabaseOptions {
   storageDir?: string;
   inMemory?: boolean;
   forceExternal?: boolean;
-  /** Store an isolated in-memory-mode database under the supplied temporary session directory. */
-  temporaryDisk?: boolean;
 }
 
 /**
@@ -433,9 +431,6 @@ export class CollaborationPgDatabase implements PgExecutor {
 
     if (options.inMemory) {
       this.mode = 'pglite-memory';
-      if (options.temporaryDisk && options.storageDir) {
-        this.pgDataPath = path.join(this.storageDir, 'pglite-data');
-      }
     } else if (hasExternalEnv || options.forceExternal) {
       this.mode = 'pg-external';
     } else {
@@ -493,41 +488,19 @@ export class CollaborationPgDatabase implements PgExecutor {
   private async openEmbeddedPglite(allowReset: boolean): Promise<void> {
     if (this.mode === 'pglite-memory') {
       if (!this.pglite) {
-        if (this.pgDataPath) {
-          // Demo sessions are disposable, but the PostgreSQL WASM heap must not
-          // keep every page in Node memory. Use a per-session temp directory and
-          // a small PostgreSQL cache profile on Render's 512 MiB service.
-          const compactOptions = {
-            dataDir: this.pgDataPath,
-            initialMemory: 64 * 1024 * 1024,
-            startParams: [
-              ...PGlite.defaultStartParams,
-              '-c', 'shared_buffers=16MB',
-              '-c', 'work_mem=4MB',
-              '-c', 'maintenance_work_mem=16MB',
-              '-c', 'max_wal_size=32MB',
-              '-c', 'min_wal_size=8MB',
-            ],
-          };
-          if (!this.isPgDataDirIntact(this.pgDataPath)) {
-            this.resetEmbeddedPgDataDir(this.pgDataPath);
-          } else {
-            fs.mkdirSync(this.pgDataPath, { recursive: true });
-          }
-          try {
-            this.pglite = new PGlite(compactOptions);
-            await this.pglite.waitReady;
-          } catch (err) {
-            await this.pglite?.close().catch(() => {});
-            this.pglite = null;
-            if (!allowReset) throw err;
-            this.resetEmbeddedPgDataDir(this.pgDataPath);
-            this.pglite = new PGlite(compactOptions);
-            await this.pglite.waitReady;
-          }
-          return;
-        }
-        this.pglite = new PGlite();
+        // Keep each demo's PostgreSQL WASM heap and shared buffers compact for
+        // Render's 512 MiB instance. The session router serializes creation.
+        this.pglite = new PGlite({
+          initialMemory: 64 * 1024 * 1024,
+          startParams: [
+            ...PGlite.defaultStartParams,
+            '-c', 'shared_buffers=16MB',
+            '-c', 'work_mem=4MB',
+            '-c', 'maintenance_work_mem=16MB',
+            '-c', 'max_wal_size=32MB',
+            '-c', 'min_wal_size=8MB',
+          ],
+        });
       }
       await this.pglite.waitReady;
       return;
