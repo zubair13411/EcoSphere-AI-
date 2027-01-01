@@ -206,7 +206,7 @@ function createDraftFromProfile(
 function formatFirebaseErrorMessage(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err);
   if (raw.includes('auth/operation-not-allowed')) {
-    return 'Email/Password sign-in is not yet enabled in Firebase Console -> Authentication -> Sign-in method. Enable it or use Google Sign-In.';
+    return 'This sign-in provider is not enabled in Firebase Console -> Authentication -> Sign-in method. Enable the required provider and try again.';
   }
   if (raw.includes('auth/invalid-credential') || raw.includes('auth/wrong-password') || raw.includes('auth/user-not-found')) {
     return 'Invalid email or passphrase.';
@@ -215,13 +215,22 @@ function formatFirebaseErrorMessage(err: unknown): string {
     return 'An account with this email already exists.';
   }
   if (raw.includes('auth/popup-closed-by-user')) {
-    return 'Google sign-in popup was closed before finishing.';
+    return 'The Google sign-in window closed before authentication completed. If you did not close it, allow pop-ups for this site, then try again. If it keeps happening, check the Firebase Authorized Domains and the site popup security headers.';
+  }
+  if (raw.includes('auth/popup-blocked')) {
+    return 'Your browser blocked the Google sign-in window. Allow pop-ups for this site and retry.';
+  }
+  if (raw.includes('auth/cancelled-popup-request')) {
+    return 'Another Google sign-in window was already requested. Close any unfinished sign-in window and retry once.';
+  }
+  if (raw.includes('auth/unauthorized-domain')) {
+    return 'This website domain is not authorized in Firebase Authentication. Add the exact site hostname in Firebase Console -> Authentication -> Settings -> Authorized domains.';
   }
   if (raw.includes('auth/too-many-requests')) {
     return 'Too many attempts. Please wait a moment before trying again.';
   }
-  if (raw.includes('auth/unauthorized-domain')) {
-    return 'This domain is not authorized for Firebase Authentication. Add your preview domain in Firebase Console -> Authentication -> Settings -> Authorized domains, or use Showcase Demo / Local Workspace mode.';
+  if (raw.includes('auth/network-request-failed')) {
+    return 'Firebase could not complete the network request. Check your connection, browser privacy extensions, and try again.';
   }
   return raw;
 }
