@@ -77,6 +77,8 @@ import {
   runSpectralIndexAnalysis,
   runTemporalChangeAnalysisApi,
   searchSatelliteScenes,
+  validatePolygonClosure,
+  validatePolygonVertexAddition,
 } from './satelliteService';
 
 type DrawTool = 'pan' | 'rectangle' | 'polygon';
@@ -103,6 +105,17 @@ const MapDrawHandler: React.FC<{
   onCompleteRect: (bbox: [number, number, number, number]) => void;
   onAddPolygonVertex: (pt: [number, number]) => void;
 }> = ({ drawTool, rectFirstCorner, onSetRectCorner, onCompleteRect, onAddPolygonVertex }) => {
+  const map = useMap();
+
+  useEffect(() => {
+    const wasDoubleClickZoomEnabled = map.doubleClickZoom.enabled();
+    if (drawTool === 'polygon') map.doubleClickZoom.disable();
+    return () => {
+      if (wasDoubleClickZoomEnabled) map.doubleClickZoom.enable();
+      else map.doubleClickZoom.disable();
+    };
+  }, [drawTool, map]);
+
   useMapEvents({
     click(e) {
       if (drawTool === 'rectangle') {
@@ -340,9 +353,24 @@ export const SatelliteIntelligencePage: React.FC<{ routeMeta: RouteMeta }> = ({ 
     setAoiGeometry(geom);
   };
 
+  const handleAddPolygonVertex = (pt: [number, number]) => {
+    const validation = validatePolygonVertexAddition(polyVertices, pt);
+    if (!validation.valid) {
+      pushToast({ tone: 'error', message: validation.message });
+      return;
+    }
+    if (validation.duplicate) return;
+    setPolyVertices((prev) => [...prev, pt]);
+  };
+
   const handleFinishPolygonDraw = () => {
     if (polyVertices.length < 3) {
       pushToast({ tone: 'error', message: 'Add three or more vertices to define a polygon area of interest.' });
+      return;
+    }
+    const closure = validatePolygonClosure(polyVertices);
+    if (!closure.valid) {
+      pushToast({ tone: 'error', message: closure.message });
       return;
     }
     const ring = [...polyVertices.map(([lat, lng]) => [lng, lat]), [polyVertices[0][1], polyVertices[0][0]]];
@@ -351,9 +379,8 @@ export const SatelliteIntelligencePage: React.FC<{ routeMeta: RouteMeta }> = ({ 
     if (!preview) {
       pushToast({
         tone: 'error',
-        message: 'Drawn polygon contains self-intersections or invalid geometry. Try again.',
+        message: 'This outline is not a valid area. Undo the last corner, adjust the boundary, and complete it again.',
       });
-      setPolyVertices([]);
       return;
     }
     setSelectedPresetId('custom');
@@ -865,10 +892,24 @@ export const SatelliteIntelligencePage: React.FC<{ routeMeta: RouteMeta }> = ({ 
 
                 {drawTool === 'polygon' && (
                   <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-[var(--radius-s)] bg-[var(--color-bg-sunken)]">
-                    <span className="type-body-s text-[var(--color-text-primary)]">
-                      Clicked vertices: <strong className="font-mono">{polyVertices.length}</strong>
-                    </span>
-                    <div className="flex gap-2">
+                    <div className="space-y-0.5">
+                      <span className="type-body-s text-[var(--color-text-primary)]">
+                        Clicked vertices: <strong className="font-mono">{polyVertices.length}</strong>
+                      </span>
+                      <p className="type-caption text-[var(--color-text-muted)]">
+                        Mark corners in boundary order. Crossing edges and duplicate clicks are prevented.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        disabled={polyVertices.length === 0}
+                        onClick={() => setPolyVertices((prev) => prev.slice(0, -1))}
+                      >
+                        Undo last
+                      </Button>
                       <Button
                         type="button"
                         size="sm"
@@ -913,7 +954,7 @@ export const SatelliteIntelligencePage: React.FC<{ routeMeta: RouteMeta }> = ({ 
                         setAoiLabel(`Custom Box (${bbox[1].toFixed(3)}, ${bbox[0].toFixed(3)})`);
                         setDrawTool('pan');
                       }}
-                      onAddPolygonVertex={(pt) => setPolyVertices((prev) => [...prev, pt])}
+                      onAddPolygonVertex={handleAddPolygonVertex}
                     />
 
                     {/* Selected Scene Footprint Outline */}
