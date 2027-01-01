@@ -24,7 +24,8 @@ export async function fetchGuidanceByCategory(category: WasteCategory): Promise<
 export async function identifyWaste(input: {
   text?: string;
   isPhotoUpload?: boolean;
-  photoName?: string;
+  photoBase64?: string;
+  photoMimeType?: string;
 }): Promise<WasteClassificationResult> {
   const res = await apiRequest<{ ok: boolean; result: WasteClassificationResult }>('/waste/identify', {
     method: 'POST',
