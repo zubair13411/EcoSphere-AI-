@@ -42,10 +42,10 @@ import { resolveResearchDetailRoute } from './researchUtils';
 type ActiveTab = 'saved' | 'searches' | 'submissions' | 'submit' | 'admin';
 
 export const MyResearchPage: React.FC = () => {
-  const { firebaseUid, roles } = useAuth();
+  const { firebaseUid, roles, emailVerified } = useAuth();
   const navigate = useNavigate();
 
-  const isResearcher = roles.includes('researcher') || roles.includes('admin');
+  const canSubmit = Boolean(firebaseUid) && emailVerified;
   const isAdmin = roles.includes('admin');
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('saved');
@@ -257,7 +257,7 @@ export const MyResearchPage: React.FC = () => {
               <Search className="w-4 h-4" />
               <span>Browse Public Hub</span>
             </Link>
-            {isResearcher && (
+            {canSubmit && (
               <button
                 onClick={() => setActiveTab('submit')}
                 className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-teal-800/80 hover:bg-teal-700 text-white font-medium text-sm transition-all border border-teal-600/40 cursor-pointer"
@@ -307,7 +307,7 @@ export const MyResearchPage: React.FC = () => {
             <span>My Submissions ({mySubmissions.length})</span>
           </button>
 
-          {isResearcher && (
+          {canSubmit && (
             <button
               onClick={() => setActiveTab('submit')}
               className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium transition cursor-pointer ${
@@ -545,7 +545,7 @@ export const MyResearchPage: React.FC = () => {
               </p>
             </div>
             <div className="flex items-center gap-2">
-              {isResearcher && (
+              {canSubmit && (
                 <button
                   onClick={() => setActiveTab('submit')}
                   className="px-3.5 py-1.5 rounded-xl bg-teal-600 text-white text-xs font-semibold hover:bg-teal-500 transition flex items-center gap-1.5 cursor-pointer"
@@ -563,7 +563,7 @@ export const MyResearchPage: React.FC = () => {
             </div>
           </div>
 
-          {!isResearcher && (
+          {!canSubmit && (
             <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 flex items-start gap-3 text-amber-900 dark:text-amber-200 text-xs">
               <Info className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
               <div>
@@ -669,7 +669,7 @@ export const MyResearchPage: React.FC = () => {
       {/* ========================================================================= */}
       {/* TAB 4: SUBMIT NEW RESOURCE FORM */}
       {/* ========================================================================= */}
-      {activeTab === 'submit' && isResearcher && (
+      {activeTab === 'submit' && canSubmit && (
         <div className="bg-white dark:bg-zinc-900 rounded-2xl p-6 sm:p-8 border border-zinc-200 dark:border-zinc-800 shadow-sm space-y-6">
           <div>
             <h2 className="text-xl font-bold text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
