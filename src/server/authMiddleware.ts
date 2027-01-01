@@ -76,7 +76,7 @@ async function fetchGooglePublicCerts(forceRefresh = false): Promise<Record<stri
         throw new FirebaseAuthProviderUnavailableError('Google returned an invalid Firebase signing-key response.');
       }
       const cacheControl = resp.headers.get('cache-control') || '';
-      const match = cacheControl.match(/max-age=(\\d+)/i);
+      const match = cacheControl.match(/max-age=(\d+)/i);
       const maxAgeSec = match ? Number(match[1]) : 3600;
       certCache = {
         certs,
