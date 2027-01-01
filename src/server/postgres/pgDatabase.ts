@@ -711,8 +711,14 @@ export class ProductionPgDatabase implements PgQueryable {
         }
       }
     });
+    let pgliteUnsubscribed = false;
     const unsubscribe = async () => {
+      if (pgliteUnsubscribed) return;
+      pgliteUnsubscribed = true;
       await unsub();
+      if (this.realtimeUnsubscribe === unsubscribe) {
+        this.realtimeUnsubscribe = null;
+      }
     };
     this.realtimeUnsubscribe = unsubscribe;
     return unsubscribe;
