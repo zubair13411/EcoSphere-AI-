@@ -141,8 +141,20 @@ export function classifyWasteText(text: string): WasteClassificationResult {
 }
 
 
+export interface WasteImageAnalysisDiagnostics {
+  model?: string;
+  attempts?: number;
+  providerStatus?: number;
+  providerCode?: string;
+}
+
 export class WasteImageAnalysisError extends Error {
-  constructor(public code: string, message: string, public httpStatus = 502) {
+  constructor(
+    public code: string,
+    message: string,
+    public httpStatus = 502,
+    public diagnostics: WasteImageAnalysisDiagnostics = {},
+  ) {
     super(message);
     this.name = 'WasteImageAnalysisError';
   }
@@ -153,9 +165,43 @@ export interface WasteImageAnalysisInput {
   mimeType: string;
 }
 
+const GEMINI_MAX_ATTEMPTS = 3;
+const GEMINI_RETRYABLE_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
+
+function waitBeforeRetry(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function getGeminiRetryDelay(response: Response | null, attempt: number, testOverride?: number): number {
+  if (testOverride !== undefined) return Math.max(0, testOverride);
+  const retryAfter = response?.headers.get('retry-after');
+  const retryAfterSeconds = retryAfter ? Number(retryAfter) : Number.NaN;
+  if (Number.isFinite(retryAfterSeconds) && retryAfterSeconds >= 0) {
+    return Math.min(2_500, retryAfterSeconds * 1_000);
+  }
+  return Math.min(1_600, 350 * 2 ** (attempt - 1));
+}
+
+async function readGeminiProviderError(response: Response): Promise<{ providerCode?: string }> {
+  try {
+    const body = await response.json() as { error?: { status?: unknown; code?: unknown } };
+    const status = typeof body?.error?.status === 'string' ? body.error.status : undefined;
+    const code = typeof body?.error?.code === 'number' ? String(body.error.code) : undefined;
+    return { providerCode: status || code };
+  } catch {
+    return {};
+  }
+}
+
 export async function classifyWasteImage(
   input: WasteImageAnalysisInput,
-  options: { apiKey?: string; model?: string; fetchImpl?: typeof fetch } = {},
+  options: {
+    apiKey?: string;
+    model?: string;
+    fetchImpl?: typeof fetch;
+    retryDelayMs?: number;
+    requestTimeoutMs?: number;
+  } = {},
 ): Promise<WasteClassificationResult> {
   const allowed = new Set(['image/jpeg', 'image/png', 'image/webp']);
   if (!allowed.has(input.mimeType)) {
@@ -187,7 +233,13 @@ export async function classifyWasteImage(
     throw new WasteImageAnalysisError('GEMINI_API_KEY_MISSING',
       'Photo analysis is ready to activate. Add GEMINI_API_KEY to the Render service Environment, then redeploy.', 503);
   }
-  const model = options.model ?? process.env.GEMINI_VISION_MODEL ?? 'gemini-3.8-flash';
+  const model = (options.model ?? process.env.GEMINI_VISION_MODEL ?? 'gemini-3.8-flash').trim();
+  if (!/^[a-zA-Z0-9._-]{1,100}$/.test(model)) {
+    throw new WasteImageAnalysisError('GEMINI_MODEL_CONFIGURATION_INVALID',
+      'The configured Gemini model name is invalid. Check GEMINI_VISION_MODEL in Render.', 503,
+      { model: 'invalid', attempts: 0 });
+  }
+
   const prompt = [
     'Inspect this waste item image and return a single JSON object only.',
     'category must be one of: ' + ALL_WASTE_CATEGORIES.join(', ') + '. Use Mixed or unknown when uncertain.',
@@ -198,46 +250,114 @@ export async function classifyWasteImage(
     'For possible medical/sharps or hazardous items, state safe handling is required; never advise touching, opening, or testing.',
     'JSON shape: {"category":"Plastic","confidence":0.82,"description":"...","visibleMaterials":["plastic"],"materialBreakdown":[{"material":"plastic","percentage":100}],"alternatives":[]}',
   ].join('\n');
-  let response: Response;
-  try {
-    response = await (options.fetchImpl ?? fetch)(
-      'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [
-            { text: prompt },
-            { inlineData: { mimeType: input.mimeType, data: bytes.toString('base64') } },
-          ] }],
-          generationConfig: { responseMimeType: 'application/json', temperature: 0.1, maxOutputTokens: 700 },
-        }),
-        signal: AbortSignal.timeout(45_000),
-      },
-    );
-  } catch (error) {
-    const timeout = error instanceof Error && error.name === 'TimeoutError';
-    throw new WasteImageAnalysisError(timeout ? 'GEMINI_TIMEOUT' : 'GEMINI_UNAVAILABLE',
-      timeout ? 'Image analysis took too long. Try a smaller or clearer image.' : 'The image analysis service could not be reached. Retry shortly.',
-      timeout ? 504 : 502);
-  }
-  if (!response.ok) {
+
+  const fetchImpl = options.fetchImpl ?? fetch;
+  let response: Response | null = null;
+  let lastNetworkError: unknown = null;
+  let attempts = 0;
+
+  for (let attempt = 1; attempt <= GEMINI_MAX_ATTEMPTS; attempt++) {
+    attempts = attempt;
+    try {
+      response = await fetchImpl(
+        'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [
+              { text: prompt },
+              { inlineData: { mimeType: input.mimeType, data: bytes.toString('base64') } },
+            ] }],
+            generationConfig: { responseMimeType: 'application/json', temperature: 0.1, maxOutputTokens: 700 },
+          }),
+          signal: AbortSignal.timeout(options.requestTimeoutMs ?? 45_000),
+        },
+      );
+      lastNetworkError = null;
+    } catch (error) {
+      lastNetworkError = error;
+      if (attempt < GEMINI_MAX_ATTEMPTS) {
+        await waitBeforeRetry(getGeminiRetryDelay(null, attempt, options.retryDelayMs));
+        continue;
+      }
+      const timedOut = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+      const message = timedOut
+        ? 'Gemini is taking longer than expected. The app retried the request; try the photo again shortly.'
+        : 'The app could not connect to Gemini after retrying. Check the Gemini service status and try again.';
+      throw new WasteImageAnalysisError(
+        timedOut ? 'GEMINI_TIMEOUT' : 'GEMINI_NETWORK_ERROR',
+        message,
+        timedOut ? 504 : 502,
+        { model, attempts },
+      );
+    }
+
+    if (response.ok) break;
+
+    if (GEMINI_RETRYABLE_STATUSES.has(response.status) && attempt < GEMINI_MAX_ATTEMPTS) {
+      const delayMs = getGeminiRetryDelay(response, attempt, options.retryDelayMs);
+      try {
+        await response.body?.cancel();
+      } catch {
+        // The response body may already be closed by the upstream runtime.
+      }
+      await waitBeforeRetry(delayMs);
+      continue;
+    }
+
+    const providerError = await readGeminiProviderError(response);
     const status = response.status;
-    const code = status === 401 || status === 403 ? 'GEMINI_AUTH_FAILED' : status === 429 ? 'GEMINI_RATE_LIMITED' : 'GEMINI_UPSTREAM_UNAVAILABLE';
-    const message = status === 401 || status === 403
-      ? 'Check GEMINI_API_KEY in the Render service Environment.'
-      : status === 429 ? 'The image analysis service is busy. Retry in a little while.' : 'The image analysis service is temporarily unavailable. Retry shortly.';
-    throw new WasteImageAnalysisError(code, message, status === 429 || status >= 500 ? 503 : 502);
+    let code = 'GEMINI_UPSTREAM_ERROR';
+    let message = 'Gemini returned an unexpected response. Check the service diagnostics before retrying.';
+    if (status === 401 || status === 403) {
+      code = 'GEMINI_AUTH_FAILED';
+      message = 'Gemini did not authorize this request. Check the API key and Gemini API access for its Google project.';
+    } else if (status === 404) {
+      code = 'GEMINI_MODEL_UNAVAILABLE';
+      message = 'The configured Gemini model is not available for this API request. Check GEMINI_VISION_MODEL in Render.';
+    } else if (status === 400) {
+      code = 'GEMINI_REQUEST_REJECTED';
+      message = 'Gemini rejected the image-analysis request. Check the model configuration and request format.';
+    } else if (status === 429) {
+      code = 'GEMINI_RATE_LIMITED';
+      message = 'Gemini request capacity or quota is currently exhausted. Check the project quota and retry later.';
+    } else if (status === 503 || status === 500 || status === 502 || status === 504) {
+      code = 'GEMINI_CAPACITY_UNAVAILABLE';
+      message = 'Gemini is temporarily busy or unavailable. The app retried automatically; try the photo again shortly.';
+    } else if (status === 408) {
+      code = 'GEMINI_UPSTREAM_TIMEOUT';
+      message = 'Gemini did not finish the analysis in time. Try the photo again.';
+    }
+
+    throw new WasteImageAnalysisError(code, message, status >= 500 || status === 429 ? 503 : 502, {
+      model,
+      attempts,
+      providerStatus: status,
+      providerCode: providerError.providerCode,
+    });
   }
+
+  if (!response || !response.ok) {
+    const timedOut = lastNetworkError instanceof Error &&
+      (lastNetworkError.name === 'TimeoutError' || lastNetworkError.name === 'AbortError');
+    throw new WasteImageAnalysisError(
+      timedOut ? 'GEMINI_TIMEOUT' : 'GEMINI_NETWORK_ERROR',
+      timedOut ? 'Gemini is taking longer than expected. Try the photo again shortly.' : 'The app could not connect to Gemini.',
+      timedOut ? 504 : 502,
+      { model, attempts },
+    );
+  }
+
   const envelope = await response.json().catch(() => null) as any;
   const raw = envelope?.candidates?.[0]?.content?.parts?.map((part: any) => part.text || '').join('').trim();
-  if (!raw) throw new WasteImageAnalysisError('AI_RESPONSE_EMPTY', 'The image analysis returned no result. Try a clearer photo.');
+  if (!raw) throw new WasteImageAnalysisError('AI_RESPONSE_EMPTY', 'The image analysis returned no result. Try a clearer photo.', 502, { model, attempts });
   const clean = raw.trim().replace(/^\`\`\`(?:json)?\s*/i, '').replace(/\s*\`\`\`$/, '');
   let result: any;
   try {
     result = JSON.parse(clean.slice(clean.indexOf('{'), clean.lastIndexOf('}') + 1));
   } catch {
-    throw new WasteImageAnalysisError('AI_RESPONSE_INVALID', 'The image analysis response could not be interpreted. Retry with a clearer photo.');
+    throw new WasteImageAnalysisError('AI_RESPONSE_INVALID', 'The image analysis response could not be interpreted. Retry with a clearer photo.', 502, { model, attempts });
   }
   const isCategory = (v: unknown): v is WasteCategory =>
     typeof v === 'string' && ALL_WASTE_CATEGORIES.includes(v as WasteCategory);
