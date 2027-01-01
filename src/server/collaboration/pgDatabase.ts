@@ -491,7 +491,8 @@ export class CollaborationPgDatabase implements PgExecutor {
         // Keep each demo's PostgreSQL WASM heap and shared buffers compact for
         // Render's 512 MiB instance. The session router serializes creation.
         this.pglite = new PGlite({
-          initialMemory: 64 * 1024 * 1024,
+          // PGlite's WASM module requires at least 128 MiB (2,048 pages) at startup.
+          initialMemory: 128 * 1024 * 1024,
           startParams: [
             ...PGlite.defaultStartParams,
             '-c', 'shared_buffers=16MB',
