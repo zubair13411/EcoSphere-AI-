@@ -27,12 +27,15 @@ export async function handleMqttMessageBeforeAck(
   payload: Buffer,
   processMessage: (topic: string, rawPayload: string) => Promise<void>,
   acknowledge: MqttAckCallback,
+  onFailure?: (error: Error) => void,
 ): Promise<void> {
   try {
     await processMessage(topic, payload.toString('utf8'));
     acknowledge(null, 0);
   } catch (error) {
-    acknowledge(error instanceof Error ? error : new Error('MQTT_MESSAGE_PERSISTENCE_FAILED'));
+    const failure = error instanceof Error ? error : new Error('MQTT_MESSAGE_PERSISTENCE_FAILED');
+    acknowledge(failure);
+    onFailure?.(failure);
   }
 }
 
@@ -110,7 +113,7 @@ export class TelemetryIngestionWorker {
     private readonly onTelemetryAccepted?: (
       measurement: StoredMeasurementRecord,
       alerts: EnvironmentalAlertRecord[],
-    ) => void,
+    ) => Promise<void> | void,
     options?: MqttWorkerOptions,
     onMessageDurable?: () => Promise<void> | void,
   ) {
@@ -215,10 +218,15 @@ export class TelemetryIngestionWorker {
             payload,
             (messageTopic, rawPayload) => this.handleMqttMessage(messageTopic, rawPayload),
             callback,
-          ).catch((error: unknown) => {
-            this.status.status = 'ERROR';
-            this.status.lastError = error instanceof Error ? redactSecretsFromJson(error.message, 256) : 'MQTT_ACK_HANDLER_FAILED';
-          });
+            (error) => {
+              this.status.status = 'ERROR';
+              this.status.lastError = redactSecretsFromJson(error.message, 256);
+              // No PUBACK/PUBREC is sent. Closing the connection lets the broker
+              // redeliver the unacknowledged packet on the persistent MQTT 5 session.
+              const stream = client.stream as unknown as { destroy?: (error?: Error) => void };
+              stream.destroy?.(error);
+            },
+          );
         },
       });
       this.client = client;
