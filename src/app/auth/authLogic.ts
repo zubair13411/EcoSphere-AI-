@@ -149,6 +149,8 @@ export function sanitizeReturnTo(raw: string | null | undefined, fallback = '/ap
   }
 }
 
+export const GOOGLE_REDIRECT_RETURN_TO_KEY = 'ecosphere_google_redirect_return_to_v1';
+
 /**
  * Popup failures that indicate the browser could not complete the auxiliary
  * window flow. These can safely fall back to Firebase's full-page redirect.
