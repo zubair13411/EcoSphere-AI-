@@ -65,6 +65,7 @@ export class PostgresRealtimeEventBus implements RealtimeEventBus {
   private lastSeenEventId = 0;
   private draining = false;
   private pendingDrain = false;
+  private pollTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(private readonly pg: ProductionPgDatabase) {}
 
@@ -78,8 +79,19 @@ export class PostgresRealtimeEventBus implements RealtimeEventBus {
     this.lastSeenEventId = Number(tailRes.rows[0]?.max_id ?? 0);
 
     this.unsubscribeNotify = await this.pg.subscribeRealtimeNotifications(() => {
-      void this.drainOutbox();
+      void this.drainOutbox().catch((error: unknown) => {
+        console.error('[realtime] outbox notification drain failed:', error instanceof Error ? error.message : String(error));
+      });
     });
+
+    // LISTEN/NOTIFY is a latency optimization, not the only delivery path.
+    // Polling also recovers events after a transient PostgreSQL listener disconnect.
+    this.pollTimer = setInterval(() => {
+      void this.drainOutbox().catch((error: unknown) => {
+        console.error('[realtime] outbox poll failed:', error instanceof Error ? error.message : String(error));
+      });
+    }, 10_000);
+    this.pollTimer.unref();
   }
 
   private dispatchOutboxRow(row: RealtimeOutboxEvent): void {
@@ -150,6 +162,10 @@ export class PostgresRealtimeEventBus implements RealtimeEventBus {
   }
 
   async close(): Promise<void> {
+    if (this.pollTimer) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
     if (this.unsubscribeNotify) {
       await this.unsubscribeNotify();
       this.unsubscribeNotify = null;
