@@ -162,7 +162,12 @@ export async function classifyWasteImage(
     throw new WasteImageAnalysisError('UNSUPPORTED_IMAGE_TYPE', 'Choose a JPEG, PNG, or WEBP image.', 400);
   }
   const encoded = input.imageBase64.trim().replace(/^data:[^,]+,/, '');
-  if (!encoded || encoded.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) {
+  if (
+    !encoded ||
+    encoded.length > Math.ceil((5 * 1024 * 1024 * 4) / 3) + 4 ||
+    encoded.length % 4 !== 0 ||
+    !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)
+  ) {
     throw new WasteImageAnalysisError('INVALID_IMAGE_DATA', 'The selected image could not be read. Upload it again.', 400);
   }
   const bytes = Buffer.from(encoded, 'base64');
