@@ -211,24 +211,48 @@ export function WasteAssistantPage(): React.ReactElement {
     const file = e.target.files?.[0];
     if (!file) return;
 
+    const allowedTypes = ['image/jpeg', 'image/png', 'image/webp'];
+    if (!allowedTypes.includes(file.type)) {
+      setErrorMsg('Choose a JPEG, PNG, or WEBP image.');
+      e.target.value = '';
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setErrorMsg('Choose an image smaller than 5 MB.');
+      e.target.value = '';
+      return;
+    }
+
     setPhotoFileName(file.name);
+    setIsIdentifying(true);
+    setErrorMsg(null);
     const reader = new FileReader();
     reader.onload = async () => {
-      setPhotoPreview(reader.result as string);
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      const commaIndex = dataUrl.indexOf(',');
+      if (commaIndex < 0) {
+        setErrorMsg('The selected image could not be read. Choose it again.');
+        setIsIdentifying(false);
+        return;
+      }
+      setPhotoPreview(dataUrl);
       try {
-        setIsIdentifying(true);
-        setErrorMsg(null);
         const res = await identifyWaste({
           isPhotoUpload: true,
-          photoName: file.name,
+          photoBase64: dataUrl.slice(commaIndex + 1),
+          photoMimeType: file.type,
         });
         setClassificationResult(res);
         setSelectedCategory(res.category);
-      } catch (err: any) {
-        setErrorMsg(err.message || 'Failed to process photo');
+      } catch (err: unknown) {
+        setErrorMsg(err instanceof Error ? err.message : 'Photo analysis could not be completed. Retry the upload.');
       } finally {
         setIsIdentifying(false);
       }
+    };
+    reader.onerror = () => {
+      setErrorMsg('The selected image could not be read. Choose it again.');
+      setIsIdentifying(false);
     };
     reader.readAsDataURL(file);
   };
@@ -485,7 +509,7 @@ export function WasteAssistantPage(): React.ReactElement {
                 <input
                   type="file"
                   id="waste-photo-upload"
-                  accept="image/*"
+                  accept="image/jpeg,image/png,image/webp"
                   onChange={handlePhotoUpload}
                   className="hidden"
                 />
@@ -514,7 +538,7 @@ export function WasteAssistantPage(): React.ReactElement {
                       <div className="text-sm font-medium text-zinc-700 dark:text-zinc-200">
                         Click or drag photo here
                       </div>
-                      <div className="text-xs text-zinc-400">PNG, JPG, or WEBP up to 10MB</div>
+                      <div className="text-xs text-zinc-400">JPEG, PNG, or WEBP up to 5MB</div>
                     </>
                   )}
                 </label>
@@ -542,7 +566,7 @@ export function WasteAssistantPage(): React.ReactElement {
 
                 <div className="flex items-center gap-4">
                   <div className="text-right">
-                    <div className="text-xs text-zinc-400">Confidence Score</div>
+                    <div className="text-xs text-zinc-400">AI visual estimate</div>
                     <div className="text-xl font-bold text-emerald-600">
                       {Math.round(classificationResult.confidence * 100)}%
                     </div>
@@ -560,15 +584,34 @@ export function WasteAssistantPage(): React.ReactElement {
                 </div>
               </div>
 
-              {/* DEMO Watermark / Model Connection Disclaimer */}
-              {classificationResult.isDemo && (
-                <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 p-3.5 flex items-start gap-3 text-amber-900 dark:text-amber-200 text-xs">
-                  <Info className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                  <div className="flex-1 leading-relaxed">
-                    <strong className="font-semibold">DEMO MODE DISCLAIMER: </strong>
-                    {classificationResult.message ||
-                      'Image classification is not connected. This is a sample result, not an analysis of your photo.'}
+              {classificationResult.description && (
+                <p className="text-sm leading-relaxed text-zinc-600 dark:text-zinc-300">
+                  {classificationResult.description}
+                </p>
+              )}
+              {classificationResult.materialBreakdown && classificationResult.materialBreakdown.length > 0 && (
+                <div className="space-y-3 rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700 p-4">
+                  <div className="text-xs font-semibold uppercase tracking-wide text-zinc-600 dark:text-zinc-300">
+                    Visible material composition estimate
                   </div>
+                  {classificationResult.materialBreakdown.map((item) => (
+                    <div key={item.material} className="space-y-1">
+                      <div className="flex justify-between gap-3 text-xs text-zinc-700 dark:text-zinc-300">
+                        <span>{item.material}</span><span className="font-semibold tabular-nums">{item.percentage}%</span>
+                      </div>
+                      <div className="h-2 rounded-full bg-zinc-200 dark:bg-zinc-700 overflow-hidden">
+                        <div className="h-full rounded-full bg-emerald-500" style={{ width: item.percentage + '%' }} />
+                      </div>
+                    </div>
+                  ))}
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                    Percentages estimate visible surface area only; they are not laboratory material measurements.
+                  </p>
+                </div>
+              )}
+              {classificationResult.isDemo && (
+                <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 p-3.5 text-xs text-amber-900 dark:text-amber-200">
+                  {classificationResult.message || 'Sample classification result.'}
                 </div>
               )}
 
