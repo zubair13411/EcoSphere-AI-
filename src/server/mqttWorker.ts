@@ -244,9 +244,9 @@ export class TelemetryIngestionWorker {
 
   async handleMqttMessage(topic: string, rawPayload: string): Promise<void> {
     this.status.lastMessageAt = new Date().toISOString();
+    let newlyProcessedMeasurement = false;
     try {
-
-    const parsedTopic = parseTelemetryTopic(topic, this.configuredTopicPattern);
+      const parsedTopic = parseTelemetryTopic(topic, this.configuredTopicPattern);
     if (!parsedTopic.ok) {
       this.recordSafeDeadLetter({
         prefix: 'dlq-mqtt-topic',
@@ -372,7 +372,7 @@ export class TelemetryIngestionWorker {
     if (res.ok && res.measurement) {
       if (!res.deduplicated) {
         await this.onTelemetryAccepted?.(res.measurement, res.createdAlerts ?? []);
-        this.status.messagesProcessed += 1;
+        newlyProcessedMeasurement = true;
       }
     } else {
       this.status.deadLetters += 1;
@@ -381,6 +381,9 @@ export class TelemetryIngestionWorker {
       // This also persists quarantined/dead-letter messages. If persistence fails,
       // the error reaches MQTT.js and the inbound packet is not acknowledged.
       await this.onMessageProcessed?.();
+    }
+    if (newlyProcessedMeasurement) {
+      this.status.messagesProcessed += 1;
     }
   }
   getStatus(): MqttWorkerStatus {
