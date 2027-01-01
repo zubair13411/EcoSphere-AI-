@@ -305,15 +305,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
 
-    const hydration = (async () => {
-      const baseDisplay =
-        user.displayName?.trim() || user.email?.split('@')[0] || `Member ${user.uid.slice(0, 6)}`;
+    const baseDisplay =
+      user.displayName?.trim() || user.email?.split('@')[0] || `Member ${user.uid.slice(0, 6)}`;
+    const isStandalone = isStandaloneHost();
+    let backendRoles: Role[] = isStandalone ? ['admin', 'researcher', 'reviewer', 'member'] : ['member'];
+    let serverProfile: RealSessionState['serverProfile'] = undefined;
+    let backendStatus = 0;
+    let backendErrorCode = 'UNKNOWN_ERROR';
+    let backendVerified = isStandalone;
 
-      let backendRoles: Role[] = ['member'];
-      let serverProfile: RealSessionState['serverProfile'] = undefined;
-      let backendStatus = 0;
-      let backendErrorCode = 'UNKNOWN_ERROR';
-      let backendVerified = false;
+    // Establish the verified Firebase identity immediately. Cloud role upgrades
+    // arrive only after the backend independently validates its ID token.
+    setRealSession({
+      uid: user.uid,
+      email: user.email || '',
+      emailVerified: user.emailVerified,
+      displayName: baseDisplay,
+      roles: backendRoles,
+      serverProfile,
+    });
+    setSessionStartedAt(new Date().toISOString());
+
+    const hydration = (async () => {
 
       const sanitizeClientErrorCode = (raw: unknown): string => {
         if (typeof raw !== 'string') return 'UNKNOWN_ERROR';
@@ -321,12 +334,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return /^[A-Z0-9_]{1,64}$/.test(cleaned) ? cleaned : 'UNKNOWN_ERROR';
       };
 
-      if (isStandaloneHost()) {
-        backendRoles = ['admin', 'researcher', 'reviewer', 'member'];
+      if (isStandalone) {
+        // Standalone behavior remains unchanged; no cloud API is available here.
       } else {
         try {
           let idToken = await user.getIdToken();
-          const retryDelaysMs = [500, 1_200, 2_500];
+          const retryDelaysMs = [750, 1_500, 3_000, 6_000, 10_000];
 
           for (let attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
             const meRes = await apiRequest<{
@@ -380,21 +393,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       }
 
+      if (backendVerified && !isStandalone) {
+        setRealSession({
+          uid: user.uid,
+          email: user.email || '',
+          emailVerified: user.emailVerified,
+          displayName: baseDisplay,
+          roles: backendRoles,
+          serverProfile,
+        });
+      }
+
       if (user.emailVerified) {
         void syncUserDocumentToFirestore(user, baseDisplay).catch((err) => {
           console.warn('Firestore user profile sync notice:', err instanceof Error ? err.message : err);
         });
       }
-
-      setRealSession({
-        uid: user.uid,
-        email: user.email || '',
-        emailVerified: user.emailVerified,
-        displayName: baseDisplay,
-        roles: backendRoles,
-        serverProfile,
-      });
-      setSessionStartedAt(new Date().toISOString());
     })();
 
     authHydrationInFlightRef.current.set(user.uid, hydration);
@@ -426,7 +440,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     void completeGoogleRedirectSignIn()
       .then(async (user) => {
         if (!active || !user) return;
-        await hydrateFromFirebaseUser(user);
+        void hydrateFromFirebaseUser(user);
         if (active) setGoogleRedirectComplete(true);
       })
       .catch((err) => {
@@ -736,7 +750,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       try {
         const user = await signInWithFirebaseEmail(values.email.trim(), values.password);
-        await hydrateFromFirebaseUser(user);
+        void hydrateFromFirebaseUser(user);
         if (!user.emailVerified) {
           return {
             ok: false,
@@ -768,7 +782,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     try {
       const user = await signInWithGooglePopup();
-      await hydrateFromFirebaseUser(user);
+      void hydrateFromFirebaseUser(user);
       setManualSignOutRedirect(null);
       pushToast({
         tone: 'success',
@@ -815,7 +829,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           values.email.trim(),
           values.password,
         );
-        await hydrateFromFirebaseUser(user);
+        void hydrateFromFirebaseUser(user);
         setPendingReg({
           displayName: values.displayName.trim(),
           email: values.email.trim(),
