@@ -535,8 +535,10 @@ export async function fetchUsgsWaterServices(options?: {
   }
 }
 
-export async function fetchOpenAqProvider(): Promise<ProviderFetchResult> {
-  const apiKey = process.env.OPENAQ_API_KEY?.trim() || '';
+export async function fetchOpenAqProvider(
+  options: { apiKey?: string; fetchImpl?: typeof fetch } = {},
+): Promise<ProviderFetchResult> {
+  const apiKey = (options.apiKey ?? process.env.OPENAQ_API_KEY ?? '').trim();
   const fetchedAt = new Date().toISOString();
   const attribution = 'OpenAQ v3 Global Air Quality Network';
 
@@ -553,26 +555,110 @@ export async function fetchOpenAqProvider(): Promise<ProviderFetchResult> {
     };
   }
 
+  const headers = { 'X-API-Key': apiKey };
+  const fetchImpl = options.fetchImpl ?? fetch;
   try {
-    const json = (await safeFetchJson('https://api.openaq.org/v3/locations?limit=3', {
-      'X-API-Key': apiKey,
-    })) as {
+    const locationPayload = (await safeFetchJson(
+      'https://api.openaq.org/v3/locations?limit=3',
+      { headers, fetchImpl, maxRetries: 1 },
+    )) as {
       results?: Array<{
         id?: number;
         name?: string;
         coordinates?: { latitude?: number; longitude?: number };
-        datetimeLast?: { utc?: string };
+        sensors?: Array<{
+          id?: number;
+          name?: string;
+          parameter?: { name?: string; displayName?: string; units?: string };
+        }>;
       }>;
     };
-    const count = json.results?.length ?? 0;
+
+    const locations = (locationPayload.results ?? []).filter(
+      (location) => Number.isInteger(location.id) && Number(location.id) > 0,
+    );
+
+    const latestPayloads = await Promise.allSettled(
+      locations.map(async (location) => {
+        const payload = (await safeFetchJson(
+          'https://api.openaq.org/v3/locations/' + location.id + '/latest?limit=100',
+          { headers, fetchImpl, maxRetries: 1 },
+        )) as {
+          results?: Array<{
+            datetime?: { utc?: string };
+            value?: number;
+            coordinates?: { latitude?: number; longitude?: number };
+            sensorsId?: number;
+            locationsId?: number;
+          }>;
+        };
+        return { location, results: payload.results ?? [] };
+      }),
+    );
+
+    const readings: ExternalProviderReading[] = [];
+    let locationsWithData = 0;
+    for (const result of latestPayloads) {
+      if (result.status !== 'fulfilled') continue;
+      const { location, results } = result.value;
+      const sensors = new Map(
+        (location.sensors ?? [])
+          .filter((sensor) => Number.isInteger(sensor.id))
+          .map((sensor) => [Number(sensor.id), sensor]),
+      );
+      let addedForLocation = 0;
+      for (const measurement of results) {
+        const sensorId = Number(measurement.sensorsId);
+        const sensor = sensors.get(sensorId);
+        const value = Number(measurement.value);
+        const observedAt = measurement.datetime?.utc;
+        const parsedDate = observedAt ? Date.parse(observedAt) : NaN;
+        const lat = Number(measurement.coordinates?.latitude ?? location.coordinates?.latitude);
+        const lng = Number(measurement.coordinates?.longitude ?? location.coordinates?.longitude);
+        if (
+          !sensor ||
+          !Number.isFinite(value) ||
+          !Number.isFinite(parsedDate) ||
+          !Number.isFinite(lat) ||
+          !Number.isFinite(lng) ||
+          lat < -90 || lat > 90 || lng < -180 || lng > 180
+        ) {
+          continue;
+        }
+        const parameterName = sensor.parameter?.displayName || sensor.parameter?.name || sensor.name || 'Unknown parameter';
+        readings.push({
+          id: 'openaq:' + location.id + ':' + sensorId + ':' + new Date(parsedDate).toISOString(),
+          providerId: 'openaq-v3',
+          providerName: 'OpenAQ v3 Global Network',
+          attribution,
+          dataOrigin: 'OFFICIAL_EXTERNAL_DATA',
+          siteId: String(location.id),
+          siteName: location.name || 'OpenAQ station ' + location.id,
+          lat,
+          lng,
+          parameter: parameterName,
+          value,
+          unit: sensor.parameter?.units || '',
+          observedAt: new Date(parsedDate).toISOString(),
+          fetchedAt,
+          validationStatus: 'VALIDATED',
+        });
+        addedForLocation += 1;
+      }
+      if (addedForLocation > 0) locationsWithData += 1;
+    }
+
     return {
       providerId: 'openaq-v3',
       providerName: 'OpenAQ v3 Global Network',
       status: 'LIVE_CONNECTED',
-      message: `Connected to OpenAQ v3 (${count} reference locations queried).`,
+      statusCode: readings.length > 0 ? undefined : 'NO_LATEST_MEASUREMENTS',
+      message: readings.length > 0
+        ? 'Connected to OpenAQ v3 and retrieved ' + readings.length + ' latest measurements from ' + locationsWithData + ' monitoring locations.'
+        : 'OpenAQ v3 is connected. The queried stations currently have no latest measurement records to display.',
       attribution,
       fetchedAt,
-      readings: [],
+      readings,
     };
   } catch (err) {
     const code = (err as ProviderFetchErrorInfo)?.code;
