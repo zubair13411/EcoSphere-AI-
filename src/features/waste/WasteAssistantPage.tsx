@@ -231,7 +231,7 @@ export function WasteAssistantPage(): React.ReactElement {
       const dataUrl = typeof reader.result === 'string' ? reader.result : '';
       const commaIndex = dataUrl.indexOf(',');
       if (commaIndex < 0) {
-        setErrorMsg('The selected image could not be read. Choose it again.');
+        setErrorMsg('Select the original image again to continue.');
         setIsIdentifying(false);
         return;
       }
@@ -245,13 +245,13 @@ export function WasteAssistantPage(): React.ReactElement {
         setClassificationResult(res);
         setSelectedCategory(res.category);
       } catch (err: unknown) {
-        setErrorMsg(err instanceof Error ? err.message : 'Photo analysis could not be completed. Retry the upload.');
+        setErrorMsg(err instanceof Error ? err.message : 'Photo analysis needs another attempt. Retry the upload or review the service status.');
       } finally {
         setIsIdentifying(false);
       }
     };
     reader.onerror = () => {
-      setErrorMsg('The selected image could not be read. Choose it again.');
+      setErrorMsg('Select the original image again to continue.');
       setIsIdentifying(false);
     };
     reader.readAsDataURL(file);
@@ -605,7 +605,7 @@ export function WasteAssistantPage(): React.ReactElement {
                     </div>
                   ))}
                   <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                    Percentages estimate visible surface area only; they are not laboratory material measurements.
+                    Percentages describe the visible surface area. Laboratory analysis can confirm material-grade composition.
                   </p>
                 </div>
               )}
