@@ -333,7 +333,7 @@ export const SatelliteIntelligencePage: React.FC<{ routeMeta: RouteMeta }> = ({ 
     const geom = bboxToPolygonGeometry(bbox);
     const preview = computeClientAoiPreview(geom, aoiLabel);
     if (!preview) {
-      pushToast({ tone: 'error', message: 'Bounding box coordinates are invalid or zero area.' });
+      pushToast({ tone: 'error', message: 'Adjust the bounding box so it covers a valid area.' });
       return;
     }
     setSelectedPresetId('custom');
@@ -342,7 +342,7 @@ export const SatelliteIntelligencePage: React.FC<{ routeMeta: RouteMeta }> = ({ 
 
   const handleFinishPolygonDraw = () => {
     if (polyVertices.length < 3) {
-      pushToast({ tone: 'error', message: 'Click at least 3 vertices on the map to form a polygon AOI.' });
+      pushToast({ tone: 'error', message: 'Add three or more vertices to define a polygon area of interest.' });
       return;
     }
     const ring = [...polyVertices.map(([lat, lng]) => [lng, lat]), [polyVertices[0][1], polyVertices[0][0]]];
@@ -401,7 +401,7 @@ export const SatelliteIntelligencePage: React.FC<{ routeMeta: RouteMeta }> = ({ 
 
   const handleSearchScenes = async (paginationToken: string | null = null) => {
     if (!normalizedAoi) {
-      pushToast({ tone: 'error', message: 'Define a valid AOI before searching Copernicus scenes.' });
+      pushToast({ tone: 'error', message: 'Define your area of interest to search Copernicus scenes.' });
       return;
     }
     setScenesLoading(true);
@@ -467,7 +467,7 @@ export const SatelliteIntelligencePage: React.FC<{ routeMeta: RouteMeta }> = ({ 
     if (!res.ok || !res.data) {
       setSingleError({
         code: res.error?.code || 'PROCESSING_FAILED',
-        message: res.error?.message || 'Failed to render Sentinel-2 preview layer.',
+        message: res.error?.message || 'Preview rendering needs attention. Check the Copernicus processing status and retry.',
       });
       return;
     }
@@ -505,7 +505,7 @@ export const SatelliteIntelligencePage: React.FC<{ routeMeta: RouteMeta }> = ({ 
     if (!res.ok || !res.data) {
       setSingleError({
         code: res.error?.code || 'PROCESSING_FAILED',
-        message: res.error?.message || 'Failed to run Copernicus spectral analysis.',
+        message: res.error?.message || 'Spectral analysis needs attention. Check the Copernicus processing status and retry.',
       });
       return;
     }
@@ -558,7 +558,7 @@ export const SatelliteIntelligencePage: React.FC<{ routeMeta: RouteMeta }> = ({ 
     if (!res.ok || !res.data) {
       setChangeError({
         code: res.error?.code || 'PROCESSING_FAILED',
-        message: res.error?.message || 'Failed to run temporal change comparison.',
+        message: res.error?.message || 'Temporal comparison needs attention. Check the Copernicus processing status and retry.',
       });
       return;
     }
@@ -668,7 +668,7 @@ export const SatelliteIntelligencePage: React.FC<{ routeMeta: RouteMeta }> = ({ 
     const res = await deleteSavedSatelliteAnalysis(analysisId);
     setDeletingId(null);
     if (!res.ok) {
-      pushToast({ tone: 'error', message: res.error?.message || 'Unable to delete saved analysis.' });
+      pushToast({ tone: 'error', message: res.error?.message || 'Saved analysis update needs another attempt.' });
       return;
     }
     setSavedAnalyses((prev) => prev.filter((a) => a.id !== analysisId));
@@ -1100,7 +1100,7 @@ export const SatelliteIntelligencePage: React.FC<{ routeMeta: RouteMeta }> = ({ 
                   </div>
 
                   {scenesError && (
-                    <Alert tone="error" title="STAC Catalogue Search Failed" message={scenesError} />
+                    <Alert tone="error" title="Scene search needs attention" message={scenesError} />
                   )}
 
                   {!scenesLoading && scenes.length === 0 && (
@@ -1447,7 +1447,7 @@ export const SatelliteIntelligencePage: React.FC<{ routeMeta: RouteMeta }> = ({ 
                   {!canProcessSatellite && (
                     <Alert
                       tone="info"
-                      title="Researcher, Reviewer, or Administrator role required for on-demand raster processing"
+                      title="Use an authorized researcher, reviewer, or administrator account for on-demand raster processing"
                       message="Sign in with a verified Researcher, Reviewer, or Administrator account to execute server-side Sentinel-2 pixel processing and save analysis artifacts."
                     />
                   )}
@@ -1455,7 +1455,7 @@ export const SatelliteIntelligencePage: React.FC<{ routeMeta: RouteMeta }> = ({ 
                   {singleError && (
                     <Alert
                       tone="error"
-                      title={`Satellite Processing Error (${singleError.code})`}
+                      title={`Satellite Processing Needs Attention (${singleError.code})`}
                       message={singleError.message}
                     />
                   )}
@@ -1727,7 +1727,7 @@ export const SatelliteIntelligencePage: React.FC<{ routeMeta: RouteMeta }> = ({ 
                   {changeError && (
                     <Alert
                       tone="error"
-                      title={`Change Detection Error (${changeError.code})`}
+                      title={`Change Detection Needs Attention (${changeError.code})`}
                       message={changeError.message}
                     />
                   )}
