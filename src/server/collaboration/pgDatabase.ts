@@ -390,6 +390,8 @@ export interface CollaborationPgDatabaseOptions {
   storageDir?: string;
   inMemory?: boolean;
   forceExternal?: boolean;
+  /** Use disposable per-session filesystem storage for an isolated demo PGlite instance. */
+  temporaryDisk?: boolean;
 }
 
 /**
@@ -431,6 +433,9 @@ export class CollaborationPgDatabase implements PgExecutor {
 
     if (options.inMemory) {
       this.mode = 'pglite-memory';
+      if (options.temporaryDisk && options.storageDir) {
+        this.pgDataPath = path.join(this.storageDir, 'pglite-data');
+      }
     } else if (hasExternalEnv || options.forceExternal) {
       this.mode = 'pg-external';
     } else {
@@ -488,10 +493,19 @@ export class CollaborationPgDatabase implements PgExecutor {
   private async openEmbeddedPglite(allowReset: boolean): Promise<void> {
     if (this.mode === 'pglite-memory') {
       if (!this.pglite) {
-        // Preserve PGlite's validated default WASM startup settings. Production
-        // memory pressure is controlled at the demo-session layer by serializing
-        // initialization and retaining only one active showcase sandbox.
-        this.pglite = new PGlite();
+        // Demo sessions are isolated and disposable. Store their PostgreSQL
+        // data pages on the Node filesystem instead of PGlite's in-memory FS;
+        // keep the package's validated default WASM startup configuration.
+        if (this.pgDataPath) {
+          if (!this.isPgDataDirIntact(this.pgDataPath)) {
+            this.resetEmbeddedPgDataDir(this.pgDataPath);
+          } else {
+            fs.mkdirSync(this.pgDataPath, { recursive: true });
+          }
+          this.pglite = new PGlite(this.pgDataPath);
+        } else {
+          this.pglite = new PGlite();
+        }
       }
       await this.pglite.waitReady;
       return;
