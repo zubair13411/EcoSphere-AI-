@@ -140,8 +140,10 @@ describe('EcoSphere AI Showcase Demo System', () => {
       const sidA = createJsonA.sessionId;
       assert.ok(sidA);
 
-      // Every demo session owns its own isolated PostgreSQL sandbox.
+      // The PostgreSQL database is isolated per session and stored in the
+      // session's disposable directory, not in the process memory filesystem.
       assert.equal(store.get(sidA)!.pgDb.mode, 'pglite-memory');
+      assert.ok(fs.existsSync(path.join(store.get(sidA)!.storageDir, 'pglite-data', 'PG_VERSION')));
 
       // Verify HttpOnly cookie set
       const setCookie = createResA.headers.get('set-cookie');
