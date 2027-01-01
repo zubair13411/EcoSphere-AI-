@@ -55,6 +55,7 @@ jobs:
             src/server/sqliteSnapshotPersistence.test.ts \
             src/server/storage/objectStorage.test.ts \
             src/services/apiClient.test.ts \
+            src/app/auth/authLogic.test.ts \
             src/server/demo/demo.test.ts \
             src/features/dashboard/dashboardLogic.test.ts \
             src/server/collaboration/collaborationPolicies.test.ts \
