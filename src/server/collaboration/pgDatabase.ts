@@ -529,7 +529,11 @@ export class CollaborationPgDatabase implements PgExecutor {
       throw new Error('Collaboration PostgreSQL database has been closed.');
     }
     if (!this.initPromise) {
+      // A pre-applied schema is only meaningful for an external PostgreSQL service.
+      // Isolated PGlite databases (including showcase demo sessions) must always
+      // create their own schema, even when production skips external migrations.
       const runDatabaseMigrations =
+        this.mode !== 'pg-external' ||
         (process.env.RUN_DATABASE_MIGRATIONS ?? 'true').trim().toLowerCase() !== 'false';
       const initialize = runDatabaseMigrations
         ? this.runMigrations()
