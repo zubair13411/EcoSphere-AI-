@@ -106,6 +106,7 @@ export class TelemetryIngestionWorker {
   private readonly connectFn: (brokerUrl: string, opts?: IClientOptions) => MqttClient;
   private readonly watchdogIntervalMs: number;
   private readonly onMessageDurable?: () => Promise<void> | void;
+  private readonly persistedMeasurementIds = new Set<string>();
   private status: MqttWorkerStatus;
 
   constructor(
@@ -407,10 +408,13 @@ export class TelemetryIngestionWorker {
     });
 
     if (res.ok && res.measurement) {
-      if (!res.deduplicated) {
+      // A broker redelivery after a failed downstream commit is locally deduplicated.
+      // Retry downstream persistence until it has succeeded in this worker process.
+      if (!this.persistedMeasurementIds.has(res.measurement.id)) {
         await this.onTelemetryAccepted?.(res.measurement, res.createdAlerts ?? []);
-        return true;
+        this.persistedMeasurementIds.add(res.measurement.id);
       }
+      if (!res.deduplicated) return true;
     } else {
       this.status.deadLetters += 1;
     }
