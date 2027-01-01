@@ -213,6 +213,13 @@ export class ProductionPgDatabase implements PgQueryable {
         'PostgreSQL configuration missing. Provide DATABASE_URL / PGHOST+PGDATABASE+PGUSER or explicit pglitePath for embedded testing.',
       );
     }
+
+    this.pool?.on('error', (error: Error) => {
+      console.error('[postgres] idle pool client error:', {
+        code: (error as Error & { code?: string }).code ?? 'UNKNOWN',
+        message: error.message.slice(0, 240),
+      });
+    });
   }
 
   async query<T = Record<string, unknown>>(
@@ -250,6 +257,15 @@ export class ProductionPgDatabase implements PgQueryable {
   async transaction<T>(fn: (tx: PgQueryable) => Promise<T>): Promise<T> {
     if (this.pool) {
       const client = await this.pool.connect();
+      let clientError: Error | undefined;
+      const onClientError = (error: Error) => {
+        clientError = error;
+        console.error('[postgres] transaction connection lost:', {
+          code: (error as Error & { code?: string }).code ?? 'UNKNOWN',
+          message: error.message.slice(0, 240),
+        });
+      };
+      client.on('error', onClientError);
       try {
         await client.query('BEGIN');
         const tx: PgQueryable = {
@@ -265,10 +281,11 @@ export class ProductionPgDatabase implements PgQueryable {
         await client.query('COMMIT');
         return result;
       } catch (err) {
-        await client.query('ROLLBACK');
+        await client.query('ROLLBACK').catch(() => {});
         throw err;
       } finally {
-        client.release();
+        client.off('error', onClientError);
+        client.release(clientError);
       }
     }
 
