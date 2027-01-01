@@ -470,6 +470,13 @@ export class CollaborationPgDatabase implements PgExecutor {
       this.pgDataPath = path.join(baseDataDir, 'f19-postgres');
     }
 
+    this.pool?.on('error', (error: Error) => {
+      console.error('[f19-pg] idle pool client error:', {
+        code: (error as Error & { code?: string }).code ?? 'UNKNOWN',
+        message: error.message.slice(0, 240),
+      });
+    });
+
     if (!options.inMemory || options.storageDir) {
       fs.mkdirSync(this.storageDir, { recursive: true });
     }
@@ -637,6 +644,15 @@ export class CollaborationPgDatabase implements PgExecutor {
   private async runInTransactionInternal<R>(fn: (tx: PgExecutor) => Promise<R>): Promise<R> {
     if (this.pool) {
       const client = await this.pool.connect();
+      let clientError: Error | undefined;
+      const onClientError = (error: Error) => {
+        clientError = error;
+        console.error('[f19-pg] transaction connection lost:', {
+          code: (error as Error & { code?: string }).code ?? 'UNKNOWN',
+          message: error.message.slice(0, 240),
+        });
+      };
+      client.on('error', onClientError);
       try {
         await client.query('BEGIN');
         const result = await fn({
@@ -651,7 +667,8 @@ export class CollaborationPgDatabase implements PgExecutor {
         await client.query('ROLLBACK').catch(() => {});
         throw err;
       } finally {
-        client.release();
+        client.off('error', onClientError);
+        client.release(clientError);
       }
     }
     if (this.pglite) {
