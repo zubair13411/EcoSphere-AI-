@@ -47,8 +47,8 @@ async function startWorkerService(): Promise<void> {
 
   const mqttWorker = new TelemetryIngestionWorker(
     db,
-    (measurement: StoredMeasurementRecord, alerts: EnvironmentalAlertRecord[]) => {
-      void eventBus.publish({
+    async (measurement: StoredMeasurementRecord, alerts: EnvironmentalAlertRecord[]) => {
+      await eventBus.publish({
         eventType: 'telemetry:ingested',
         deviceId: measurement.deviceId,
         measurement,

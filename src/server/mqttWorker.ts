@@ -20,6 +20,25 @@ export interface MqttWorkerStatus {
   lastMessageAt: string | null;
 }
 
+type MqttAckCallback = (error: Error | number, reasonCode?: number) => void;
+
+export async function handleMqttMessageBeforeAck(
+  topic: string,
+  payload: Buffer,
+  processMessage: (topic: string, rawPayload: string) => Promise<void>,
+  acknowledge: MqttAckCallback,
+  onFailure?: (error: Error) => void,
+): Promise<void> {
+  try {
+    await processMessage(topic, payload.toString('utf8'));
+    acknowledge(0, 0);
+  } catch (error) {
+    const failure = error instanceof Error ? error : new Error('MQTT_MESSAGE_PERSISTENCE_FAILED');
+    acknowledge(failure);
+    onFailure?.(failure);
+  }
+}
+
 export interface MqttWorkerOptions {
   brokerUrl?: string;
   topicPattern?: string;
@@ -86,6 +105,8 @@ export class TelemetryIngestionWorker {
   private readonly password?: string;
   private readonly connectFn: (brokerUrl: string, opts?: IClientOptions) => MqttClient;
   private readonly watchdogIntervalMs: number;
+  private readonly onMessageDurable?: () => Promise<void> | void;
+  private readonly persistedMeasurementIds = new Set<string>();
   private status: MqttWorkerStatus;
 
   constructor(
@@ -93,8 +114,9 @@ export class TelemetryIngestionWorker {
     private readonly onTelemetryAccepted?: (
       measurement: StoredMeasurementRecord,
       alerts: EnvironmentalAlertRecord[],
-    ) => void,
+    ) => Promise<void> | void,
     options?: MqttWorkerOptions,
+    onMessageDurable?: () => Promise<void> | void,
   ) {
     const rawUrl = (options?.brokerUrl ?? process.env.MQTT_BROKER_URL ?? '').trim();
     const topicPattern = (
@@ -109,6 +131,7 @@ export class TelemetryIngestionWorker {
     this.password = (options?.password ?? process.env.MQTT_PASSWORD ?? '').trim() || undefined;
     this.connectFn = options?.connectFn ?? ((url, opts) => mqtt.connect(url, opts));
     this.watchdogIntervalMs = options?.watchdogIntervalMs ?? 60_000;
+    this.onMessageDurable = onMessageDurable;
 
     if (!this.rawBrokerUrl) {
       this.status = {
@@ -175,11 +198,37 @@ export class TelemetryIngestionWorker {
     if (this.rawBrokerUrl) {
       this.status.status = 'CONNECTING';
       this.status.lastError = null;
+      const protocolVersion = Number(process.env.MQTT_PROTOCOL_VERSION || 5);
+      if (protocolVersion !== 5) {
+        this.status.status = 'ERROR';
+        this.status.lastError = 'MQTT_DURABLE_ACK_REQUIRES_MQTT5';
+        throw new Error('MQTT durable acknowledgement requires an MQTT 5 broker. Set MQTT_PROTOCOL_VERSION=5 and verify broker support.');
+      }
       const client = this.connectFn(this.rawBrokerUrl, {
         username: this.username,
         password: this.password,
+        protocolVersion: 5,
+        clientId: process.env.MQTT_CLIENT_ID || 'ecosphere-ai-ingestor',
+        clean: false,
+        properties: { sessionExpiryInterval: 86_400 },
         reconnectPeriod: 5000,
         rejectUnauthorized: true,
+        customHandleAcks: (topic, payload, _packet, callback) => {
+          void handleMqttMessageBeforeAck(
+            topic,
+            payload,
+            (messageTopic, rawPayload) => this.handleMqttMessage(messageTopic, rawPayload),
+            callback,
+            (error) => {
+              this.status.status = 'ERROR';
+              this.status.lastError = redactSecretsFromJson(error.message, 256);
+              // No PUBACK/PUBREC is sent. Closing the connection lets the broker
+              // redeliver the unacknowledged packet on the persistent MQTT 5 session.
+              const stream = client.stream as unknown as { destroy?: (error?: Error) => void };
+              stream.destroy?.(error);
+            },
+          );
+        },
       });
       this.client = client;
 
@@ -211,8 +260,10 @@ export class TelemetryIngestionWorker {
         }
       });
 
-      client.on('message', (topic: string, messageBuffer: Buffer) => {
-        void this.handleMqttMessage(topic, messageBuffer.toString('utf8'));
+      client.on('message', (_topic: string, _messageBuffer: Buffer, packet) => {
+        // QoS 1/2 is processed by customHandleAcks before acknowledgement.
+        // QoS 0 has no broker acknowledgement and is rejected as non-durable.
+        if (packet.qos === 0) this.status.lastError = 'MQTT_QOS0_REJECTED_NON_DURABLE';
       });
     }
 
@@ -225,6 +276,12 @@ export class TelemetryIngestionWorker {
   }
 
   async handleMqttMessage(topic: string, rawPayload: string): Promise<void> {
+    const accepted = await this.processMqttMessage(topic, rawPayload);
+    await this.onMessageDurable?.();
+    if (accepted) this.status.messagesProcessed += 1;
+  }
+
+  private async processMqttMessage(topic: string, rawPayload: string): Promise<boolean> {
     this.status.lastMessageAt = new Date().toISOString();
 
     const parsedTopic = parseTelemetryTopic(topic, this.configuredTopicPattern);
@@ -236,7 +293,7 @@ export class TelemetryIngestionWorker {
         reason: `${parsedTopic.reason}: Rejected topic "${topic.slice(0, 128)}"`,
         rawPayload,
       });
-      return;
+      return false;
     }
 
     const topicDeviceId = parsedTopic.deviceId;
@@ -251,7 +308,7 @@ export class TelemetryIngestionWorker {
           reason: 'MQTT_INVALID_PAYLOAD_OBJECT',
           rawPayload,
         });
-        return;
+        return false;
       }
       parsed = candidate as Record<string, unknown>;
     } catch {
@@ -262,7 +319,7 @@ export class TelemetryIngestionWorker {
         reason: `MQTT_MALFORMED_JSON on topic ${topic}`,
         rawPayload,
       });
-      return;
+      return false;
     }
 
     const measurementId =
@@ -281,7 +338,7 @@ export class TelemetryIngestionWorker {
         reason: `MQTT_TOPIC_DEVICE_MISMATCH: topic="${topicDeviceId}" payload="${rawPayloadDeviceId.slice(0, 64)}"`,
         rawPayload,
       });
-      return;
+      return false;
     }
 
     const device = this.db.getDevice(topicDeviceId);
@@ -293,7 +350,7 @@ export class TelemetryIngestionWorker {
         reason: 'MQTT_UNKNOWN_DEVICE',
         rawPayload,
       });
-      return;
+      return false;
     }
 
     if (device.retiredAt || device.operationalStatus === 'DISABLED') {
@@ -304,7 +361,7 @@ export class TelemetryIngestionWorker {
         reason: device.retiredAt ? 'MQTT_DEVICE_RETIRED' : 'MQTT_DEVICE_DISABLED',
         rawPayload,
       });
-      return;
+      return false;
     }
 
     if (device.protocol !== 'MQTT') {
@@ -315,7 +372,7 @@ export class TelemetryIngestionWorker {
         reason: `MQTT_DEVICE_PROTOCOL_MISMATCH: device uses "${device.protocol}"`,
         rawPayload,
       });
-      return;
+      return false;
     }
 
     if (device.mode !== 'PHYSICAL') {
@@ -326,7 +383,7 @@ export class TelemetryIngestionWorker {
         reason: `MQTT_DEVICE_NOT_PHYSICAL: device mode is "${device.mode}"`,
         rawPayload,
       });
-      return;
+      return false;
     }
 
     const deviceToken = typeof parsed.deviceToken === 'string' ? parsed.deviceToken.trim() : '';
@@ -339,7 +396,7 @@ export class TelemetryIngestionWorker {
         reason: 'MQTT_DEVICE_AUTH_FAILED',
         rawPayload,
       });
-      return;
+      return false;
     }
 
     // Never pass deviceToken or other secret keys into ingestTelemetry()
@@ -351,13 +408,17 @@ export class TelemetryIngestionWorker {
     });
 
     if (res.ok && res.measurement) {
-      if (!res.deduplicated) {
-        this.status.messagesProcessed += 1;
-        this.onTelemetryAccepted?.(res.measurement, res.createdAlerts ?? []);
+      // A broker redelivery after a failed downstream commit is locally deduplicated.
+      // Retry downstream persistence until it has succeeded in this worker process.
+      if (!this.persistedMeasurementIds.has(res.measurement.id)) {
+        await this.onTelemetryAccepted?.(res.measurement, res.createdAlerts ?? []);
+        this.persistedMeasurementIds.add(res.measurement.id);
       }
+      if (!res.deduplicated) return true;
     } else {
       this.status.deadLetters += 1;
     }
+    return false;
   }
 
   getStatus(): MqttWorkerStatus {

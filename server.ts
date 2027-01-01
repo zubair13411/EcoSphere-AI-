@@ -152,29 +152,22 @@ async function bootstrap() {
 
   const mqttWorker = new TelemetryIngestionWorker(
     db,
-    (measurement: StoredMeasurementRecord, alerts: EnvironmentalAlertRecord[]) => {
-      void (async () => {
-        if (pgCore) {
-          await pgCore.ingestMeasurementTransactional(measurement, alerts);
-        } else {
-          await eventBus.publish({
-            eventType: 'telemetry:ingested',
-            deviceId: measurement.deviceId,
-            measurement,
-            alerts,
-          });
-        }
-        // MQTT writes are acknowledged only after the Neon snapshot is durable.
-        if (sqliteSnapshots) await sqliteSnapshots.flush();
-      })().catch((error: unknown) => {
-        console.error(
-          JSON.stringify({
-            event: 'telemetry_persistence_failed',
-            deviceId: measurement.deviceId,
-            message: error instanceof Error ? error.message : 'Unknown telemetry persistence error',
-          }),
-        );
-      });
+    async (measurement: StoredMeasurementRecord, alerts: EnvironmentalAlertRecord[]) => {
+      if (pgCore) {
+        await pgCore.ingestMeasurementTransactional(measurement, alerts);
+      } else {
+        await eventBus.publish({
+          eventType: 'telemetry:ingested',
+          deviceId: measurement.deviceId,
+          measurement,
+          alerts,
+        });
+      }
+    },
+    undefined,
+    async () => {
+      // Flush every accepted message and every dead-letter before MQTT 5 PUBACK/PUBREC.
+      if (sqliteSnapshots) await sqliteSnapshots.flush();
     },
   );
   wsController = attachTelemetryWebSocketServer({

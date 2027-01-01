@@ -48,6 +48,7 @@ jobs:
             src/server/iot/iot.test.ts \
             src/server/phase01.test.ts \
             src/server/mqttSecurity.test.ts \
+            src/server/mqttWorker.durability.test.ts \
             src/server/phase95.test.ts \
             src/server/postgres/postgres.test.ts \
             src/server/sqliteSnapshotPersistence.test.ts \
