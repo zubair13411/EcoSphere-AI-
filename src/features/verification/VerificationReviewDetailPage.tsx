@@ -62,7 +62,7 @@ export const VerificationReviewDetailPage: React.FC = () => {
         }}
       >
         <div className="p-8 text-center space-y-4">
-          <Alert tone="error" title="Report not found" message="The requested observation report could not be located or access is restricted." />
+          <Alert tone="info" title="Choose a verification report" message="Select a report from the Verification workspace to continue." />
           <Button variant="primary" onClick={() => navigate('/app/verification')}>Back to Queue</Button>
         </div>
       </AppShell>
@@ -159,7 +159,7 @@ export const VerificationReviewDetailPage: React.FC = () => {
           </div>
         </div>
 
-        {errorMsg && <Alert tone="error" title="Review Error" message={errorMsg} />}
+        {errorMsg && <Alert tone="warning" title="Review needs attention" message={errorMsg} />}
         {successMsg && <Alert tone="success" title="Success" message={successMsg} />}
         {isAuthor && <Alert tone="warning" title="Independent Review Required" message="This report is yours. A separate reviewer must complete the verification so the outcome stays independent." />}
 
