@@ -146,6 +146,28 @@ async function apiJson<T = Record<string, unknown>>(
 const VALID_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 
+test('account profile hydration failures return a retryable 503 without masking the verified Firebase token', async () => {
+  const h = await startHarness();
+  const originalUpsert = h.db.upsertUserFromPrincipal.bind(h.db);
+  try {
+    h.db.upsertUserFromPrincipal = (() => {
+      throw new Error('simulated profile storage outage');
+    }) as typeof h.db.upsertUserFromPrincipal;
+
+    const response = await apiJson<{ error: { code: string; message: string } }>(
+      h.baseUrl,
+      '/auth/me',
+      { token: 'tok-member1' },
+    );
+    assert.equal(response.status, 503);
+    assert.equal(response.data.error.code, 'AUTH_PROFILE_UNAVAILABLE');
+    assert.ok(response.data.error.message.includes('temporarily unavailable'));
+  } finally {
+    h.db.upsertUserFromPrincipal = originalUpsert;
+    await h.close();
+  }
+});
+
 test('Firebase signing-key service outages are retryable 503s, while invalid tokens remain 401s', async () => {
   const app = express();
   const providerUnavailableAuth = createAuthMiddleware({
