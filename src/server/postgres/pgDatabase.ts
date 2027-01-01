@@ -178,6 +178,7 @@ export class ProductionPgDatabase implements PgQueryable {
   private pool: pg.Pool | null = null;
   private pglite: PGlite | null = null;
   private listenClient: pg.PoolClient | null = null;
+  private realtimeUnsubscribe: (() => Promise<void>) | null = null;
   private initialized = false;
   private closed = false;
 
@@ -207,6 +208,17 @@ export class ProductionPgDatabase implements PgQueryable {
         idleTimeoutMillis: 30_000,
         connectionTimeoutMillis: 10_000,
         ssl: useSsl ? { rejectUnauthorized: true } : undefined,
+      });
+      this.pool.on('error', (error: Error) => {
+        const code =
+          typeof (error as NodeJS.ErrnoException).code === 'string'
+            ? (error as NodeJS.ErrnoException).code
+            : undefined;
+        console.error(JSON.stringify({
+          event: 'postgres_pool_idle_client_error',
+          message: 'An idle PostgreSQL pool connection was disconnected unexpectedly.',
+          code,
+        }));
       });
     } else {
       throw new Error(
@@ -513,30 +525,178 @@ export class ProductionPgDatabase implements PgQueryable {
   async subscribeRealtimeNotifications(
     onNotify: (msg: { eventId?: number; eventType?: string; deviceId?: string | null }) => void,
   ): Promise<() => Promise<void>> {
-    if (this.pool) {
-      const client = await this.pool.connect();
-      this.listenClient = client;
-      const handler = (notification: pg.Notification) => {
-        if (notification.channel !== 'ecosphere_realtime' || !notification.payload) return;
-        try {
-          onNotify(JSON.parse(notification.payload));
-        } catch {
-          onNotify({});
-        }
-      };
-      client.on('notification', handler);
-      await client.query('LISTEN ecosphere_realtime');
+    if (this.realtimeUnsubscribe) {
+      throw new Error('A PostgreSQL realtime notification subscription is already active.');
+    }
 
-      return async () => {
-        client.off('notification', handler);
-        try {
-          await client.query('UNLISTEN ecosphere_realtime');
-        } catch {
-          // ignore on close
-        }
-        client.release();
-        if (this.listenClient === client) this.listenClient = null;
+    if (this.pool) {
+      type ListenClientEntry = {
+        client: pg.PoolClient;
+        notificationHandler: (notification: pg.Notification) => void;
+        errorHandler: (error: Error) => void;
+        released: boolean;
+        failed: boolean;
       };
+
+      let activeEntry: ListenClientEntry | null = null;
+      let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+      let reconnectDelayMs = 1_000;
+      let connecting = false;
+      let initialReady = false;
+      let closed = false;
+
+      const releaseEntry = (entry: ListenClientEntry, destroy: boolean): void => {
+        if (entry.released) return;
+        entry.released = true;
+        entry.client.off('notification', entry.notificationHandler);
+        entry.client.off('error', entry.errorHandler);
+        if (activeEntry === entry) activeEntry = null;
+        if (this.listenClient === entry.client) this.listenClient = null;
+        try {
+          entry.client.release(destroy);
+        } catch {
+          // A client that emitted an error may already have been removed from the pool.
+        }
+      };
+
+      const scheduleReconnect = (): void => {
+        if (closed || !initialReady || reconnectTimer) return;
+        const delay = reconnectDelayMs;
+        reconnectDelayMs = Math.min(30_000, reconnectDelayMs * 2);
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = null;
+          void connectAndListen(false);
+        }, delay);
+        reconnectTimer.unref?.();
+      };
+
+      const connectAndListen = async (isInitialConnection: boolean): Promise<void> => {
+        if (closed || this.closed) return;
+        if (connecting) {
+          scheduleReconnect();
+          return;
+        }
+        connecting = true;
+        let entry: ListenClientEntry | null = null;
+        try {
+          const pool = this.pool;
+          if (!pool) throw new Error('PostgreSQL connection pool is unavailable.');
+          const client = await pool.connect();
+          if (closed || this.closed) {
+            try {
+              client.release();
+            } catch {
+              // Ignore release during shutdown.
+            }
+            return;
+          }
+
+          entry = {
+            client,
+            released: false,
+            failed: false,
+            notificationHandler: (notification: pg.Notification) => {
+              if (notification.channel !== 'ecosphere_realtime' || !notification.payload) return;
+              try {
+                onNotify(JSON.parse(notification.payload));
+              } catch {
+                try {
+                  onNotify({});
+                } catch {
+                  // Notification callbacks must never destabilize the PostgreSQL client.
+                }
+              }
+            },
+            errorHandler: (error: Error) => {
+              if (!entry || entry.released) return;
+              entry.failed = true;
+              const code =
+                typeof (error as NodeJS.ErrnoException).code === 'string'
+                  ? (error as NodeJS.ErrnoException).code
+                  : undefined;
+              console.error(JSON.stringify({
+                event: 'postgres_realtime_listener_disconnected',
+                message: 'The PostgreSQL realtime listener disconnected; reconnecting with outbox catch-up.',
+                code,
+              }));
+              releaseEntry(entry, true);
+              scheduleReconnect();
+            },
+          };
+
+          activeEntry = entry;
+          this.listenClient = client;
+          client.on('notification', entry.notificationHandler);
+          // A dedicated PoolClient must always handle its own errors. Otherwise an
+          // expected Neon/PG connection reset emits an unhandled EventEmitter error.
+          client.on('error', entry.errorHandler);
+          await client.query('LISTEN ecosphere_realtime');
+
+          if (entry.failed || closed || this.closed) {
+            releaseEntry(entry, entry.failed);
+            return;
+          }
+
+          reconnectDelayMs = 1_000;
+          if (isInitialConnection) {
+            initialReady = true;
+          } else {
+            // LISTEN/NOTIFY is only a wake-up signal. Replay the durable outbox
+            // after every reconnect so notifications missed while offline are recovered.
+            try {
+              onNotify({});
+            } catch {
+              // The event bus can retry on a later notification/reconnect.
+            }
+          }
+        } catch (error) {
+          if (entry) releaseEntry(entry, true);
+          if (isInitialConnection) {
+            throw error;
+          }
+          const code =
+            typeof (error as NodeJS.ErrnoException)?.code === 'string'
+              ? (error as NodeJS.ErrnoException).code
+              : undefined;
+          console.error(JSON.stringify({
+            event: 'postgres_realtime_listener_reconnect_failed',
+            message: 'The PostgreSQL realtime listener could not reconnect; retrying with backoff.',
+            code,
+          }));
+          scheduleReconnect();
+        } finally {
+          connecting = false;
+        }
+      };
+
+      await connectAndListen(true);
+
+      let unsubscribe: () => Promise<void>;
+      unsubscribe = async () => {
+        if (closed) return;
+        closed = true;
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+        const entry = activeEntry;
+        if (entry) {
+          if (!entry.failed) {
+            try {
+              await entry.client.query('UNLISTEN ecosphere_realtime');
+            } catch {
+              // Ignore connection loss during shutdown.
+            }
+          }
+          releaseEntry(entry, entry.failed);
+        }
+        if (this.realtimeUnsubscribe === unsubscribe) {
+          this.realtimeUnsubscribe = null;
+        }
+      };
+
+      this.realtimeUnsubscribe = unsubscribe;
+      return unsubscribe;
     }
 
     // PGlite supports LISTEN/NOTIFY directly on its embedded engine
@@ -544,12 +704,24 @@ export class ProductionPgDatabase implements PgQueryable {
       try {
         onNotify(JSON.parse(payload));
       } catch {
-        onNotify({});
+        try {
+          onNotify({});
+        } catch {
+          // Ignore notification callback failures.
+        }
       }
     });
-    return async () => {
+    let pgliteUnsubscribed = false;
+    const unsubscribe = async () => {
+      if (pgliteUnsubscribed) return;
+      pgliteUnsubscribed = true;
       await unsub();
+      if (this.realtimeUnsubscribe === unsubscribe) {
+        this.realtimeUnsubscribe = null;
+      }
     };
+    this.realtimeUnsubscribe = unsubscribe;
+    return unsubscribe;
   }
 
   async healthCheck(): Promise<PgHealthSummary> {
@@ -590,6 +762,11 @@ export class ProductionPgDatabase implements PgQueryable {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    if (this.realtimeUnsubscribe) {
+      const unsubscribe = this.realtimeUnsubscribe;
+      this.realtimeUnsubscribe = null;
+      await unsubscribe();
+    }
     if (this.listenClient) {
       try {
         this.listenClient.release();

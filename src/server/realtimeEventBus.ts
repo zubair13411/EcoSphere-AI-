@@ -78,7 +78,12 @@ export class PostgresRealtimeEventBus implements RealtimeEventBus {
     this.lastSeenEventId = Number(tailRes.rows[0]?.max_id ?? 0);
 
     this.unsubscribeNotify = await this.pg.subscribeRealtimeNotifications(() => {
-      void this.drainOutbox();
+      void this.drainOutbox().catch(() => {
+        console.error(JSON.stringify({
+          event: 'postgres_realtime_outbox_drain_failed',
+          message: 'Realtime outbox replay failed; a later notification or reconnect will retry it.',
+        }));
+      });
     });
   }
 

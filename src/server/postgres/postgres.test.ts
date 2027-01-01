@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { EventEmitter } from 'node:events';
 import { BackendDatabase } from '../db';
 import { AnomalyRepository } from '../anomaly/anomalyRepository';
 import { BlueprintRepository } from '../blueprints/blueprintRepository';
@@ -358,6 +359,65 @@ test('runSqliteToPostgresMigration copies real EcoSphere SQLite DB into PostgreS
     await livePg.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+
+test('PostgreSQL LISTEN client errors are handled and reconnect with durable outbox catch-up', async () => {
+  class FakeListenClient extends EventEmitter {
+    readonly queries: string[] = [];
+    readonly releases: boolean[] = [];
+
+    async query(sql: string): Promise<{ rows: unknown[]; rowCount: number }> {
+      this.queries.push(sql);
+      return { rows: [], rowCount: 0 };
+    }
+
+    release(destroy?: boolean): void {
+      this.releases.push(Boolean(destroy));
+    }
+  }
+
+  const firstClient = new FakeListenClient();
+  const secondClient = new FakeListenClient();
+  const clients = [firstClient, secondClient];
+  let connectCount = 0;
+  let poolEnded = false;
+  const fakePool = {
+    connect: async () => clients[Math.min(connectCount++, clients.length - 1)],
+    end: async () => {
+      poolEnded = true;
+    },
+  };
+
+  const pg = new ProductionPgDatabase({ driver: 'pglite', pglitePath: ':memory:' });
+  Object.defineProperty(pg, 'pool', {
+    configurable: true,
+    writable: true,
+    value: fakePool,
+  });
+
+  const catchUpSignals: Array<{ eventId?: number; eventType?: string; deviceId?: string | null }> = [];
+  const unsubscribe = await pg.subscribeRealtimeNotifications((msg) => {
+    catchUpSignals.push(msg);
+  });
+
+  assert.deepEqual(firstClient.queries, ['LISTEN ecosphere_realtime']);
+  firstClient.emit('error', new Error('terminating connection due to administrator command'));
+
+  const reconnectDeadline = Date.now() + 5_000;
+  while (connectCount < 2 && Date.now() < reconnectDeadline) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+
+  assert.equal(connectCount, 2, 'Listener should reconnect after the disconnected client is released.');
+  assert.deepEqual(secondClient.queries, ['LISTEN ecosphere_realtime']);
+  assert.ok(catchUpSignals.length >= 1, 'Reconnect should request a durable outbox catch-up.');
+  assert.deepEqual(firstClient.releases, [true], 'Failed clients must be destroyed, not returned to the pool.');
+
+  await unsubscribe();
+  assert.deepEqual(secondClient.releases, [false], 'A healthy listener should be released cleanly on unsubscribe.');
+  await pg.close();
+  assert.equal(poolEnded, true);
 });
 
 test('PostgresRealtimeEventBus delivers published telemetry events via LISTEN/NOTIFY outbox', async () => {
