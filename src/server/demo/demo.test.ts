@@ -140,6 +140,10 @@ describe('EcoSphere AI Showcase Demo System', () => {
       const sidA = createJsonA.sessionId;
       assert.ok(sidA);
 
+      // The production demo uses a per-session temporary PostgreSQL data directory,
+      // not an unbounded in-memory PGlite filesystem.
+      assert.ok(fs.existsSync(path.join(store.get(sidA)!.storageDir, 'pglite-data', 'PG_VERSION')));
+
       // Verify HttpOnly cookie set
       const setCookie = createResA.headers.get('set-cookie');
       assert.ok(setCookie);
