@@ -488,20 +488,10 @@ export class CollaborationPgDatabase implements PgExecutor {
   private async openEmbeddedPglite(allowReset: boolean): Promise<void> {
     if (this.mode === 'pglite-memory') {
       if (!this.pglite) {
-        // Keep each demo's PostgreSQL WASM heap and shared buffers compact for
-        // Render's 512 MiB instance. The session router serializes creation.
-        this.pglite = new PGlite({
-          // PGlite's WASM module requires at least 128 MiB (2,048 pages) at startup.
-          initialMemory: 128 * 1024 * 1024,
-          startParams: [
-            ...PGlite.defaultStartParams,
-            '-c', 'shared_buffers=16MB',
-            '-c', 'work_mem=4MB',
-            '-c', 'maintenance_work_mem=16MB',
-            '-c', 'max_wal_size=32MB',
-            '-c', 'min_wal_size=8MB',
-          ],
-        });
+        // Preserve PGlite's validated default WASM startup settings. Production
+        // memory pressure is controlled at the demo-session layer by serializing
+        // initialization and retaining only one active showcase sandbox.
+        this.pglite = new PGlite();
       }
       await this.pglite.waitReady;
       return;
