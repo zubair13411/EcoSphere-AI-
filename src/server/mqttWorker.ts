@@ -27,6 +27,8 @@ export interface MqttWorkerOptions {
   password?: string;
   connectFn?: (brokerUrl: string, opts?: IClientOptions) => MqttClient;
   watchdogIntervalMs?: number;
+  /** Awaited after every MQTT message so dead letters and accepted data are durable before broker acknowledgement. */
+  onMessageProcessed?: () => Promise<void> | void;
 }
 
 const VALID_DEVICE_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
@@ -86,6 +88,7 @@ export class TelemetryIngestionWorker {
   private readonly password?: string;
   private readonly connectFn: (brokerUrl: string, opts?: IClientOptions) => MqttClient;
   private readonly watchdogIntervalMs: number;
+  private readonly onMessageProcessed?: () => Promise<void> | void;
   private status: MqttWorkerStatus;
 
   constructor(
@@ -93,7 +96,7 @@ export class TelemetryIngestionWorker {
     private readonly onTelemetryAccepted?: (
       measurement: StoredMeasurementRecord,
       alerts: EnvironmentalAlertRecord[],
-    ) => void,
+    ) => Promise<void> | void,
     options?: MqttWorkerOptions,
   ) {
     const rawUrl = (options?.brokerUrl ?? process.env.MQTT_BROKER_URL ?? '').trim();
@@ -109,6 +112,7 @@ export class TelemetryIngestionWorker {
     this.password = (options?.password ?? process.env.MQTT_PASSWORD ?? '').trim() || undefined;
     this.connectFn = options?.connectFn ?? ((url, opts) => mqtt.connect(url, opts));
     this.watchdogIntervalMs = options?.watchdogIntervalMs ?? 60_000;
+    this.onMessageProcessed = options?.onMessageProcessed;
 
     if (!this.rawBrokerUrl) {
       this.status = {
@@ -211,9 +215,23 @@ export class TelemetryIngestionWorker {
         }
       });
 
-      client.on('message', (topic: string, messageBuffer: Buffer) => {
-        void this.handleMqttMessage(topic, messageBuffer.toString('utf8'));
-      });
+      // MQTT.js invokes handleMessage after emitting the message event and waits
+      // for this callback before completing inbound QoS processing. Do not use
+      // a fire-and-forget 'message' listener for durable ingestion.
+      client.handleMessage = (packet, callback) => {
+        const payload = Buffer.isBuffer(packet.payload)
+          ? packet.payload.toString('utf8')
+          : String(packet.payload);
+        void this.handleMqttMessage(packet.topic, payload).then(
+          () => callback(),
+          (error: unknown) => {
+            const message = error instanceof Error ? error.message : 'Unknown MQTT persistence error';
+            this.status.status = 'ERROR';
+            this.status.lastError = redactSecretsFromJson(message, 256);
+            callback(error instanceof Error ? error : new Error('MQTT_MESSAGE_PERSISTENCE_FAILED'));
+          },
+        );
+      };
     }
 
     if (this.watchdogIntervalMs > 0) {
@@ -226,8 +244,9 @@ export class TelemetryIngestionWorker {
 
   async handleMqttMessage(topic: string, rawPayload: string): Promise<void> {
     this.status.lastMessageAt = new Date().toISOString();
-
-    const parsedTopic = parseTelemetryTopic(topic, this.configuredTopicPattern);
+    let newlyProcessedMeasurement = false;
+    try {
+      const parsedTopic = parseTelemetryTopic(topic, this.configuredTopicPattern);
     if (!parsedTopic.ok) {
       this.recordSafeDeadLetter({
         prefix: 'dlq-mqtt-topic',
@@ -352,14 +371,21 @@ export class TelemetryIngestionWorker {
 
     if (res.ok && res.measurement) {
       if (!res.deduplicated) {
-        this.status.messagesProcessed += 1;
-        this.onTelemetryAccepted?.(res.measurement, res.createdAlerts ?? []);
+        await this.onTelemetryAccepted?.(res.measurement, res.createdAlerts ?? []);
+        newlyProcessedMeasurement = true;
       }
     } else {
       this.status.deadLetters += 1;
     }
+    } finally {
+      // This also persists quarantined/dead-letter messages. If persistence fails,
+      // the error reaches MQTT.js and the inbound packet is not acknowledged.
+      await this.onMessageProcessed?.();
+    }
+    if (newlyProcessedMeasurement) {
+      this.status.messagesProcessed += 1;
+    }
   }
-
   getStatus(): MqttWorkerStatus {
     return { ...this.status };
   }
