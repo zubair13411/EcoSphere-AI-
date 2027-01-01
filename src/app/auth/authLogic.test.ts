@@ -9,6 +9,8 @@ import {
   detectFirebaseAuthConfig,
   sanitizeProfileUpdate,
   sanitizeReturnTo,
+  shouldRetryBackendAuthVerification,
+  shouldUseGoogleRedirectFallback,
   validateOnboardingStep,
   validateResetPasswordForm,
   validateSignInForm,
@@ -30,6 +32,24 @@ test('detectFirebaseAuthConfig honestly detects missing or placeholder config wi
   });
   assert.equal(placeholder.isConfigured, false);
   assert.equal(placeholder.supportsRealAuth, false);
+});
+
+test('Google popup failure uses redirect fallback only for popup lifecycle errors', () => {
+  assert.equal(shouldUseGoogleRedirectFallback({ code: 'auth/popup-closed-by-user' }), true);
+  assert.equal(shouldUseGoogleRedirectFallback({ code: 'auth/popup-blocked' }), true);
+  assert.equal(shouldUseGoogleRedirectFallback({ code: 'auth/cancelled-popup-request' }), true);
+  assert.equal(shouldUseGoogleRedirectFallback({ code: 'auth/unauthorized-domain' }), false);
+  assert.equal(shouldUseGoogleRedirectFallback({ code: 'auth/operation-not-allowed' }), false);
+});
+
+test('backend account verification retries transient gateway/network errors but never authorization denials', () => {
+  assert.equal(shouldRetryBackendAuthVerification(0, 'NETWORK_ERROR'), true);
+  assert.equal(shouldRetryBackendAuthVerification(502, 'HTTP_502'), true);
+  assert.equal(shouldRetryBackendAuthVerification(503, 'SERVICE_UNAVAILABLE'), true);
+  assert.equal(shouldRetryBackendAuthVerification(504, 'GATEWAY_TIMEOUT'), true);
+  assert.equal(shouldRetryBackendAuthVerification(401, 'INVALID_TOKEN'), false);
+  assert.equal(shouldRetryBackendAuthVerification(403, 'EMAIL_NOT_VERIFIED'), false);
+  assert.equal(shouldRetryBackendAuthVerification(400, 'INVALID_REQUEST'), false);
 });
 
 test('sanitizeReturnTo allows valid internal paths and blocks external/open redirects', () => {

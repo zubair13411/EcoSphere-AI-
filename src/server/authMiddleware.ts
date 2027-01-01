@@ -16,6 +16,17 @@ interface CertCache {
 
 let certCache: CertCache | null = null;
 
+export class FirebaseAuthProviderUnavailableError extends Error {
+  constructor(message = 'Firebase token verification is temporarily unavailable.') {
+    super(message);
+    this.name = 'FirebaseAuthProviderUnavailableError';
+  }
+}
+
+function waitForCertRetry(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export function readFirebaseProjectId(): string {
   const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
   try {
@@ -39,19 +50,50 @@ async function fetchGooglePublicCerts(forceRefresh = false): Promise<Record<stri
     return certCache.certs;
   }
 
-  const resp = await fetch(FIREBASE_CERTS_URL, { method: 'GET' });
-  if (!resp.ok) {
-    throw new Error(`Failed to fetch Firebase public keys (HTTP ${resp.status})`);
+  const retryableStatuses = new Set([408, 429, 500, 502, 503, 504]);
+  let lastFailure: unknown = null;
+
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const resp = await fetch(FIREBASE_CERTS_URL, {
+        method: 'GET',
+        signal: AbortSignal.timeout(8_000),
+      });
+
+      if (!resp.ok) {
+        if (retryableStatuses.has(resp.status) && attempt < 3) {
+          await waitForCertRetry(250 * 2 ** (attempt - 1));
+          continue;
+        }
+        if (retryableStatuses.has(resp.status)) {
+          throw new FirebaseAuthProviderUnavailableError();
+        }
+        throw new Error(`Failed to fetch Firebase public keys (HTTP ${resp.status})`);
+      }
+
+      const certs = (await resp.json()) as Record<string, string>;
+      if (!certs || typeof certs !== 'object' || Array.isArray(certs) || Object.keys(certs).length === 0) {
+        throw new FirebaseAuthProviderUnavailableError('Google returned an invalid Firebase signing-key response.');
+      }
+      const cacheControl = resp.headers.get('cache-control') || '';
+      const match = cacheControl.match(/max-age=(\d+)/i);
+      const maxAgeSec = match ? Number(match[1]) : 3600;
+      certCache = {
+        certs,
+        expiresAtMs: Date.now() + Math.max(60, maxAgeSec) * 1000,
+      };
+      return certs;
+    } catch (error) {
+      if (error instanceof FirebaseAuthProviderUnavailableError) throw error;
+      lastFailure = error;
+      if (attempt < 3) {
+        await waitForCertRetry(250 * 2 ** (attempt - 1));
+      }
+    }
   }
-  const certs = (await resp.json()) as Record<string, string>;
-  const cacheControl = resp.headers.get('cache-control') || '';
-  const match = cacheControl.match(/max-age=(\d+)/i);
-  const maxAgeSec = match ? Number(match[1]) : 3600;
-  certCache = {
-    certs,
-    expiresAtMs: now + Math.max(60, maxAgeSec) * 1000,
-  };
-  return certs;
+
+  const detail = lastFailure instanceof Error ? lastFailure.name : 'network failure';
+  throw new FirebaseAuthProviderUnavailableError(`Google Firebase signing keys could not be reached (${detail}).`);
 }
 
 export interface VerifiedFirebaseJwtClaims {
@@ -208,6 +250,16 @@ export function createAuthMiddleware(options: {
       };
       next();
     } catch (err) {
+      if (err instanceof FirebaseAuthProviderUnavailableError) {
+        res.status(503).json({
+          ok: false,
+          error: {
+            code: 'AUTH_PROVIDER_UNAVAILABLE',
+            message: 'Firebase could not complete token verification right now. Retry the request shortly.',
+          },
+        });
+        return;
+      }
       res.status(401).json({
         ok: false,
         error: {

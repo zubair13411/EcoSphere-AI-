@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { MotionConfig } from 'motion/react';
 import { DEMO_PERSONAS, type DemoPersona, type PersonaKey, type Role, hasAnyRole } from './roles';
 import {
@@ -16,6 +16,9 @@ import {
   detectAppletFirebaseConfig,
   sanitizeProfileUpdate,
   sanitizeReturnTo,
+  shouldRetryBackendAuthVerification,
+  shouldUseGoogleRedirectFallback,
+  GOOGLE_REDIRECT_RETURN_TO_KEY,
 } from './auth/authLogic';
 import {
   FIREBASE_CONFIG,
@@ -26,6 +29,8 @@ import {
   sendFirebasePasswordReset,
   signInWithFirebaseEmail,
   signInWithGooglePopup,
+  signInWithGoogleRedirect,
+  completeGoogleRedirectSignIn,
   signOutFirebaseUser,
   signUpWithFirebaseEmail,
   syncUserDocumentToFirestore,
@@ -45,9 +50,13 @@ const ONBOARDING_DRAFT_STORAGE_KEY = 'ecosphere_demo_onboarding_draft_v1';
 const SETTINGS_STORAGE_KEY = 'ecosphere_user_settings_v1';
 const PENDING_REG_SESSION_KEY = 'ecosphere_pending_demo_reg_v1';
 
+function waitForAuthRetry(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export interface AuthActionResult {
   ok: boolean;
-  code?: 'PROVIDER_UNCONFIGURED' | 'SAVE_FAILED' | 'VALIDATION' | 'EMAIL_NOT_VERIFIED' | 'AUTH_ERROR';
+  code?: 'PROVIDER_UNCONFIGURED' | 'SAVE_FAILED' | 'VALIDATION' | 'EMAIL_NOT_VERIFIED' | 'AUTH_ERROR' | 'REDIRECTING';
   error?: string;
   redirectTo?: string;
 }
@@ -81,6 +90,7 @@ interface AuthContextValue {
   personaKey: PersonaKey;
   persona: DemoPersona;
   isAuthenticated: boolean;
+  googleRedirectComplete: boolean;
   firebaseUid: string | null;
   emailVerified: boolean;
   roles: Role[];
@@ -102,7 +112,7 @@ interface AuthContextValue {
   signOut: (redirectTo?: string) => void;
   hasRole: (allowed?: Role[]) => boolean;
   attemptRealSignIn: (values: SignInValues) => Promise<AuthActionResult>;
-  attemptGoogleSignIn: () => Promise<AuthActionResult>;
+  attemptGoogleSignIn: (returnTo?: string) => Promise<AuthActionResult>;
   attemptRealSignUp: (values: SignUpValues, returnTo?: string) => Promise<AuthActionResult>;
   resendRealVerificationEmail: () => Promise<AuthActionResult>;
   refreshBackendPrincipal: () => Promise<void>;
@@ -206,7 +216,7 @@ function createDraftFromProfile(
 function formatFirebaseErrorMessage(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err);
   if (raw.includes('auth/operation-not-allowed')) {
-    return 'Email/Password sign-in is not yet enabled in Firebase Console -> Authentication -> Sign-in method. Enable it or use Google Sign-In.';
+    return 'This sign-in method is not enabled in Firebase Console -> Authentication -> Sign-in method. Enable the matching provider.';
   }
   if (raw.includes('auth/invalid-credential') || raw.includes('auth/wrong-password') || raw.includes('auth/user-not-found')) {
     return 'Invalid email or passphrase.';
@@ -214,14 +224,23 @@ function formatFirebaseErrorMessage(err: unknown): string {
   if (raw.includes('auth/email-already-in-use')) {
     return 'An account with this email already exists.';
   }
+  if (raw.includes('auth/unauthorized-domain')) {
+    return 'This website domain is not on Firebase Authentication’s Authorized domains list. Add the exact production hostname in Firebase Console -> Authentication -> Settings -> Authorized domains.';
+  }
+  if (raw.includes('auth/popup-blocked') || raw.includes('auth/cancelled-popup-request')) {
+    return 'The Google sign-in popup could not open. The full-page sign-in fallback is available; try again.';
+  }
   if (raw.includes('auth/popup-closed-by-user')) {
-    return 'Google sign-in popup was closed before finishing.';
+    return 'The Google sign-in window closed before authentication completed. Start sign-in again to continue.';
+  }
+  if (raw.includes('auth/network-request-failed')) {
+    return 'The connection to Google sign-in was interrupted. Check your connection and retry.';
   }
   if (raw.includes('auth/too-many-requests')) {
     return 'Too many attempts. Please wait a moment before trying again.';
   }
-  if (raw.includes('auth/unauthorized-domain')) {
-    return 'This domain is not authorized for Firebase Authentication. Add your preview domain in Firebase Console -> Authentication -> Settings -> Authorized domains, or use Showcase Demo / Local Workspace mode.';
+  if (raw.includes('auth/account-exists-with-different-credential')) {
+    return 'An account already exists with this email using a different sign-in method. Use the original sign-in method.';
   }
   return raw;
 }
@@ -232,6 +251,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const isShowcaseActive = Boolean(demo?.isShowcaseDemo && demo?.showcaseIdentity);
   const [personaKey, setPersonaKey] = useState<PersonaKey>(() => readStoredPersona());
   const [realSession, setRealSession] = useState<RealSessionState | null>(null);
+  const [googleRedirectComplete, setGoogleRedirectComplete] = useState(false);
+  const authHydrationInFlightRef = useRef<Map<string, Promise<void>>>(new Map());
   const [showcaseProfileOverride, setShowcaseProfileOverride] = useState<UserAccountProfile | null>(null);
   const [showcaseOnboardingOverride, setShowcaseOnboardingOverride] = useState<OnboardingState | null>(null);
   const [showcaseSettingsOverride, setShowcaseSettingsOverride] = useState<UserSettings | null>(null);
@@ -287,55 +308,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
 
+    const existingHydration = authHydrationInFlightRef.current.get(user.uid);
+    if (existingHydration) {
+      await existingHydration;
+      return;
+    }
+
     const baseDisplay =
       user.displayName?.trim() || user.email?.split('@')[0] || `Member ${user.uid.slice(0, 6)}`;
-
-    let backendRoles: Role[] = ['member'];
+    const isStandalone = isStandaloneHost();
+    let backendRoles: Role[] = isStandalone ? ['admin', 'researcher', 'reviewer', 'member'] : ['member'];
     let serverProfile: RealSessionState['serverProfile'] = undefined;
+    let backendStatus = 0;
+    let backendErrorCode = 'UNKNOWN_ERROR';
+    let backendVerified = isStandalone;
 
-    const sanitizeClientErrorCode = (raw: unknown): string => {
-      if (typeof raw !== 'string') return 'UNKNOWN_ERROR';
-      const cleaned = raw.trim().toUpperCase();
-      return /^[A-Z0-9_]{1,64}$/.test(cleaned) ? cleaned : 'UNKNOWN_ERROR';
-    };
-
-    try {
-      const meRes = await apiRequest<{
-        principal: { roles: Role[]; displayName: string; emailVerified: boolean };
-        profile: RealSessionState['serverProfile'];
-      }>('/auth/me');
-
-      if (meRes.ok && meRes.data) {
-        backendRoles = meRes.data.principal.roles;
-        serverProfile = meRes.data.profile;
-      } else if (!isStandaloneHost()) {
-        const safeCode = sanitizeClientErrorCode(meRes.error?.code);
-        const statusLabel = meRes.status > 0 ? `HTTP ${meRes.status}` : 'Network error';
-        pushToast({
-          tone: 'error',
-          message: `Account verification with the server failed (${statusLabel}: ${safeCode}). Baseline member access applies until verification succeeds.`,
-        });
-      } else {
-        backendRoles = ['admin', 'researcher', 'reviewer', 'member'];
-      }
-    } catch {
-      if (!isStandaloneHost()) {
-        pushToast({
-          tone: 'error',
-          message:
-            'Account verification with the server failed (Network error: REQUEST_FAILED). Baseline member access applies until verification succeeds.',
-        });
-      } else {
-        backendRoles = ['admin', 'researcher', 'reviewer', 'member'];
-      }
-    }
-
-    if (user.emailVerified) {
-      void syncUserDocumentToFirestore(user, baseDisplay).catch((err) => {
-        console.warn('Firestore user profile sync notice:', err instanceof Error ? err.message : err);
-      });
-    }
-
+    // Establish the verified Firebase identity immediately. Cloud role upgrades
+    // arrive only after the backend independently validates its ID token.
     setRealSession({
       uid: user.uid,
       email: user.email || '',
@@ -345,21 +334,142 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       serverProfile,
     });
     setSessionStartedAt(new Date().toISOString());
+
+    const hydration = (async () => {
+
+      const sanitizeClientErrorCode = (raw: unknown): string => {
+        if (typeof raw !== 'string') return 'UNKNOWN_ERROR';
+        const cleaned = raw.trim().toUpperCase();
+        return /^[A-Z0-9_]{1,64}$/.test(cleaned) ? cleaned : 'UNKNOWN_ERROR';
+      };
+
+      if (isStandalone) {
+        // Standalone behavior remains unchanged; no cloud API is available here.
+      } else {
+        try {
+          let idToken = await user.getIdToken();
+          const retryDelaysMs = [750, 1_500, 3_000, 6_000, 10_000];
+
+          for (let attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
+            const meRes = await apiRequest<{
+              principal: { roles: Role[]; displayName: string; emailVerified: boolean };
+              profile: RealSessionState['serverProfile'];
+            }>('/auth/me', { authToken: idToken });
+
+            if (meRes.ok && meRes.data) {
+              backendRoles = meRes.data.principal.roles;
+              serverProfile = meRes.data.profile;
+              backendVerified = true;
+              break;
+            }
+
+            backendStatus = meRes.status;
+            backendErrorCode = sanitizeClientErrorCode(meRes.error?.code);
+
+            // A just-issued Firebase ID token can race the first backend request.
+            // Force-refresh once on 401; repeated authorization denials are not retried.
+            if (meRes.status === 401 && attempt === 0) {
+              idToken = await user.getIdToken(true);
+              continue;
+            }
+
+            if (
+              !shouldRetryBackendAuthVerification(meRes.status, backendErrorCode) ||
+              attempt === retryDelaysMs.length
+            ) {
+              break;
+            }
+            await waitForAuthRetry(retryDelaysMs[attempt]);
+            idToken = await user.getIdToken();
+          }
+
+          if (!backendVerified) {
+            const statusLabel = backendStatus > 0 ? `HTTP ${backendStatus}` : 'Network error';
+            pushToast({
+              tone: 'error',
+              message: `Your Firebase account is signed in, but server verification is temporarily unavailable (${statusLabel}: ${backendErrorCode}). EcoSphere keeps baseline member permissions until the server confirms your account. Use Refresh account status after the service recovers.`,
+            });
+          }
+        } catch (err) {
+          const safeCode =
+            err && typeof err === 'object' && 'code' in err
+              ? sanitizeClientErrorCode((err as { code?: unknown }).code)
+              : 'REQUEST_FAILED';
+          pushToast({
+            tone: 'error',
+            message: `Your Firebase account is signed in, but server verification could not be completed (${safeCode}). EcoSphere keeps baseline member permissions until verification succeeds.`,
+          });
+        }
+      }
+
+      if (backendVerified && !isStandalone) {
+        setRealSession({
+          uid: user.uid,
+          email: user.email || '',
+          emailVerified: user.emailVerified,
+          displayName: baseDisplay,
+          roles: backendRoles,
+          serverProfile,
+        });
+      }
+
+      if (user.emailVerified) {
+        void syncUserDocumentToFirestore(user, baseDisplay).catch((err) => {
+          console.warn('Firestore user profile sync notice:', err instanceof Error ? err.message : err);
+        });
+      }
+    })();
+
+    authHydrationInFlightRef.current.set(user.uid, hydration);
+    try {
+      await hydration;
+    } finally {
+      if (authHydrationInFlightRef.current.get(user.uid) === hydration) {
+        authHydrationInFlightRef.current.delete(user.uid);
+      }
+    }
   }, [pushToast]);
 
   useEffect(() => {
     if (!providerCapabilities.isConfigured) return;
+    let active = true;
+    let unsubscribe: (() => void) | undefined;
+
     void testFirestoreConnection();
     try {
       const auth = getFirebaseAuth();
-      const unsub = onAuthStateChanged(auth, (user) => {
+      unsubscribe = onAuthStateChanged(auth, (user) => {
         void hydrateFromFirebaseUser(user);
       });
-      return () => unsub();
     } catch {
-      return undefined;
+      // Firebase initialization errors are surfaced by the sign-in action.
     }
-  }, [hydrateFromFirebaseUser, providerCapabilities.isConfigured]);
+
+    // Complete an in-progress full-page Google redirect after the browser returns.
+    void completeGoogleRedirectSignIn()
+      .then(async (user) => {
+        if (!active || !user) return;
+        void hydrateFromFirebaseUser(user);
+        if (active) setGoogleRedirectComplete(true);
+      })
+      .catch((err) => {
+        if (!active) return;
+        try {
+          window.sessionStorage.removeItem(GOOGLE_REDIRECT_RETURN_TO_KEY);
+        } catch {
+          // Ignore storage errors.
+        }
+        pushToast({
+          tone: 'error',
+          message: formatFirebaseErrorMessage(err),
+        });
+      });
+
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
+  }, [hydrateFromFirebaseUser, providerCapabilities.isConfigured, pushToast]);
 
   const refreshBackendPrincipal = useCallback(async () => {
     try {
@@ -649,7 +759,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       try {
         const user = await signInWithFirebaseEmail(values.email.trim(), values.password);
-        await hydrateFromFirebaseUser(user);
+        void hydrateFromFirebaseUser(user);
         if (!user.emailVerified) {
           return {
             ok: false,
@@ -671,7 +781,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [hydrateFromFirebaseUser, providerCapabilities.supportsRealAuth],
   );
 
-  const attemptGoogleSignIn = useCallback(async (): Promise<AuthActionResult> => {
+  const attemptGoogleSignIn = useCallback(async (returnTo = '/app'): Promise<AuthActionResult> => {
     if (!providerCapabilities.supportsGoogleSignIn) {
       return {
         ok: false,
@@ -681,14 +791,37 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     try {
       const user = await signInWithGooglePopup();
-      await hydrateFromFirebaseUser(user);
+      void hydrateFromFirebaseUser(user);
       setManualSignOutRedirect(null);
       pushToast({
         tone: 'success',
         message: `Signed in as ${user.displayName || user.email}`,
       });
-      return { ok: true, redirectTo: '/app' };
+      return { ok: true, redirectTo: sanitizeReturnTo(returnTo, '/app') };
     } catch (err) {
+      if (shouldUseGoogleRedirectFallback(err)) {
+        const safeReturnTo = sanitizeReturnTo(returnTo, '/app');
+        try {
+          window.sessionStorage.setItem(GOOGLE_REDIRECT_RETURN_TO_KEY, safeReturnTo);
+          await signInWithGoogleRedirect();
+          return {
+            ok: false,
+            code: 'REDIRECTING',
+            error: 'Continuing with the secure Google sign-in redirect.',
+          };
+        } catch (redirectError) {
+          try {
+            window.sessionStorage.removeItem(GOOGLE_REDIRECT_RETURN_TO_KEY);
+          } catch {
+            // Ignore storage errors.
+          }
+          return {
+            ok: false,
+            code: 'AUTH_ERROR',
+            error: formatFirebaseErrorMessage(redirectError),
+          };
+        }
+      }
       return {
         ok: false,
         code: 'AUTH_ERROR',
@@ -705,7 +838,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           values.email.trim(),
           values.password,
         );
-        await hydrateFromFirebaseUser(user);
+        void hydrateFromFirebaseUser(user);
         setPendingReg({
           displayName: values.displayName.trim(),
           email: values.email.trim(),
@@ -1245,6 +1378,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           personaKey: effectivePersonaKey,
           persona,
           isAuthenticated,
+          googleRedirectComplete,
           firebaseUid: isShowcaseActive ? null : realSession?.uid ?? null,
           emailVerified: isShowcaseActive ? false : realSession?.emailVerified ?? false,
           roles,

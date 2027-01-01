@@ -105,7 +105,7 @@ export function detectAppletFirebaseConfig(
       supportsAccountDeletion: true,
       supportsGoogleSignIn: true,
       statusNotice:
-        'Firebase Authentication is live for Google Sign-In and Email/Password sessions synchronized with the EcoSphere backend.',
+        'Firebase web app configuration is present. Google provider enablement, authorized domains, and backend account verification are checked during sign-in.',
       requiredConfigKeys: REQUIRED_FIREBASE_ENV_KEYS,
     };
   }
@@ -147,6 +147,30 @@ export function sanitizeReturnTo(raw: string | null | undefined, fallback = '/ap
   } catch {
     return fallback;
   }
+}
+
+export const GOOGLE_REDIRECT_RETURN_TO_KEY = 'ecosphere_google_redirect_return_to_v1';
+
+/**
+ * Popup failures that indicate the browser could not complete the auxiliary
+ * window flow. These can safely fall back to Firebase's full-page redirect.
+ * Provider/domain configuration errors are deliberately excluded.
+ */
+export function shouldUseGoogleRedirectFallback(error: unknown): boolean {
+  if (!error || typeof error !== 'object' || !('code' in error)) return false;
+  const code = String((error as { code?: unknown }).code || '').toLowerCase();
+  return new Set([
+    'auth/popup-blocked',
+    'auth/popup-closed-by-user',
+    'auth/cancelled-popup-request',
+  ]).has(code);
+}
+
+/** Retry transient transport / Render availability failures, never auth denials. */
+export function shouldRetryBackendAuthVerification(status: number, code?: string): boolean {
+  if (status === 0 || [502, 503, 504].includes(status)) return true;
+  const normalized = (code || '').trim().toUpperCase();
+  return ['NETWORK_ERROR', 'REQUEST_FAILED', 'UPSTREAM_UNAVAILABLE', 'AUTH_PROVIDER_UNAVAILABLE'].includes(normalized);
 }
 
 /* ==========================================================================

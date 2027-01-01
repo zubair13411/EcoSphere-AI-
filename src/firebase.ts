@@ -3,6 +3,8 @@ import {
   getAuth,
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   sendEmailVerification,
@@ -134,6 +136,20 @@ export async function signInWithGooglePopup(): Promise<User> {
   const auth = getFirebaseAuth();
   const cred = await signInWithPopup(auth, googleAuthProvider);
   return cred.user;
+}
+
+/**
+ * Full-page Google sign-in fallback for browsers that block or close popups.
+ * The caller stores any post-login return path in sessionStorage before calling.
+ */
+export async function signInWithGoogleRedirect(): Promise<void> {
+  await signInWithRedirect(getFirebaseAuth(), googleAuthProvider);
+}
+
+/** Resolves the result of a pending full-page Google sign-in after app reload. */
+export async function completeGoogleRedirectSignIn(): Promise<User | null> {
+  const result = await getRedirectResult(getFirebaseAuth());
+  return result?.user ?? null;
 }
 
 export async function signInWithFirebaseEmail(email: string, password: string): Promise<User> {

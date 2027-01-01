@@ -1,8 +1,8 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { ArrowRight, Globe } from 'lucide-react';
 import { useAuth } from '../../app/authContext';
-import { sanitizeReturnTo, validateSignInForm, type SignInErrors } from '../../app/auth/authLogic';
+import { GOOGLE_REDIRECT_RETURN_TO_KEY, sanitizeReturnTo, validateSignInForm, type SignInErrors } from '../../app/auth/authLogic';
 import type { PersonaKey } from '../../app/roles';
 import { AuthShell } from '../../components/layout';
 import { Alert, Button, Checkbox, Panel, TextField } from '../../components/ui';
@@ -14,6 +14,8 @@ export const SignInPage: React.FC = () => {
     attemptRealSignIn,
     attemptGoogleSignIn,
     providerCapabilities,
+    firebaseUid,
+    googleRedirectComplete,
     startFreshDemoOnboarding,
   } = useAuth();
   const location = useLocation();
@@ -49,14 +51,30 @@ export const SignInPage: React.FC = () => {
     if (isGoogleLoading || isSubmitting) return;
     setIsGoogleLoading(true);
     setAuthError(null);
-    const result = await attemptGoogleSignIn();
+    const result = await attemptGoogleSignIn(returnTo);
     setIsGoogleLoading(false);
     if (result.ok) {
-      navigate(returnTo, { replace: true });
+      navigate(result.redirectTo ?? returnTo, { replace: true });
+    } else if (result.code === 'REDIRECTING') {
+      // Firebase is taking over the page for the full-page OAuth fallback.
+      return;
     } else if (result.error) {
       setAuthError(result.error);
     }
   };
+
+  useEffect(() => {
+    if (!firebaseUid || !googleRedirectComplete) return;
+    let destination = returnTo;
+    try {
+      const storedReturnTo = window.sessionStorage.getItem(GOOGLE_REDIRECT_RETURN_TO_KEY);
+      if (storedReturnTo) destination = sanitizeReturnTo(storedReturnTo, '/app');
+      window.sessionStorage.removeItem(GOOGLE_REDIRECT_RETURN_TO_KEY);
+    } catch {
+      // The sanitized query-string returnTo remains a safe fallback.
+    }
+    navigate(destination, { replace: true });
+  }, [firebaseUid, googleRedirectComplete, navigate, returnTo]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
