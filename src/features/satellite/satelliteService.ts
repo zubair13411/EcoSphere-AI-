@@ -69,6 +69,123 @@ export function bboxToPolygonGeometry(bbox: [number, number, number, number]): A
   };
 }
 
+type DrawnPolygonVertex = [number, number]; // [latitude, longitude]
+
+const DRAWN_VERTEX_MIN_DISTANCE_M = 1.5;
+const EARTH_MEAN_RADIUS_M = 6_371_008.8;
+
+function drawnVertexDistanceM(a: DrawnPolygonVertex, b: DrawnPolygonVertex): number {
+  const toRad = (degrees: number) => (degrees * Math.PI) / 180;
+  const dLat = toRad(b[0] - a[0]);
+  const dLon = toRad(b[1] - a[1]);
+  const lat1 = toRad(a[0]);
+  const lat2 = toRad(b[0]);
+  const h =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
+  return 2 * EARTH_MEAN_RADIUS_M * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+function drawnVertexToLngLat([lat, lon]: DrawnPolygonVertex): [number, number] {
+  return [lon, lat];
+}
+
+/**
+ * Validates the next click before it is added to an in-progress polygon.
+ * Duplicate double-click events are ignored; intersections with non-adjacent
+ * edges are rejected without discarding the user's existing vertices.
+ */
+export function validatePolygonVertexAddition(
+  vertices: ReadonlyArray<DrawnPolygonVertex>,
+  candidate: DrawnPolygonVertex,
+): { valid: true; duplicate?: boolean } | { valid: false; message: string } {
+  const [lat, lon] = candidate;
+  if (
+    !Number.isFinite(lat) ||
+    !Number.isFinite(lon) ||
+    lat < -90 ||
+    lat > 90 ||
+    lon < -180 ||
+    lon > 180
+  ) {
+    return { valid: false, message: 'That map point is outside valid WGS84 coordinates.' };
+  }
+
+  if (vertices.length > 0) {
+    const lastDistance = drawnVertexDistanceM(vertices[vertices.length - 1], candidate);
+    if (lastDistance < DRAWN_VERTEX_MIN_DISTANCE_M) {
+      return { valid: true, duplicate: true };
+    }
+
+    if (vertices.slice(0, -1).some((vertex) =>
+      drawnVertexDistanceM(vertex, candidate) < DRAWN_VERTEX_MIN_DISTANCE_M,
+    )) {
+      return {
+        valid: false,
+        message: 'That point is too close to a previously marked corner. Choose a different point.',
+      };
+    }
+  }
+
+  if (vertices.length >= 3) {
+    const newSegment = turf.lineString([
+      drawnVertexToLngLat(vertices[vertices.length - 1]),
+      drawnVertexToLngLat(candidate),
+    ]);
+
+    // The immediately preceding edge shares the new segment's start point;
+    // all earlier edges are non-adjacent and must not be crossed.
+    for (let i = 0; i < vertices.length - 2; i++) {
+      const existingSegment = turf.lineString([
+        drawnVertexToLngLat(vertices[i]),
+        drawnVertexToLngLat(vertices[i + 1]),
+      ]);
+      if (turf.lineIntersect(newSegment, existingSegment).features.length > 0) {
+        return {
+          valid: false,
+          message: 'That edge would cross an existing polygon edge. Choose another point.',
+        };
+      }
+    }
+  }
+
+  return { valid: true };
+}
+
+/**
+ * Checks the implicit final edge (last vertex -> first vertex) before the
+ * polygon is closed. Keeps the sketch intact so the user can undo and adjust.
+ */
+export function validatePolygonClosure(
+  vertices: ReadonlyArray<DrawnPolygonVertex>,
+): { valid: true } | { valid: false; message: string } {
+  if (vertices.length < 3) {
+    return { valid: false, message: 'Add at least three different corners to define the area.' };
+  }
+
+  const closingSegment = turf.lineString([
+    drawnVertexToLngLat(vertices[vertices.length - 1]),
+    drawnVertexToLngLat(vertices[0]),
+  ]);
+
+  // Skip the first and last edges because they share endpoints with the
+  // closing segment. Every edge between them must remain disjoint.
+  for (let i = 1; i < vertices.length - 2; i++) {
+    const existingSegment = turf.lineString([
+      drawnVertexToLngLat(vertices[i]),
+      drawnVertexToLngLat(vertices[i + 1]),
+    ]);
+    if (turf.lineIntersect(closingSegment, existingSegment).features.length > 0) {
+      return {
+        valid: false,
+        message: 'The final edge would cross another polygon edge. Undo the last corner and adjust the outline.',
+      };
+    }
+  }
+
+  return { valid: true };
+}
+
 export function computeClientAoiPreview(
   geometry: AoiPolygonGeometry,
   label: string,
