@@ -207,20 +207,36 @@ export function createApiV1Router(deps: ApiRouterDeps): Router {
   // Auth, User Profile & RBAC Administration
   // --------------------------------------------------------------------------
   router.get('/auth/me', auth.authenticate, (req: Request, res: Response) => {
-    const p = req.principal!;
-    const user = db.upsertUserFromPrincipal({
-      uid: p.uid,
-      email: p.email,
-      displayName: p.displayName,
-    });
-    res.json({
-      ok: true,
-      principal: p,
-      profile: {
-        ...user,
-        preferences: JSON.parse(user.preferencesJson || '{}'),
-      },
-    });
+    const principal = req.principal!;
+    try {
+      const user = db.upsertUserFromPrincipal({
+        uid: principal.uid,
+        email: principal.email,
+        displayName: principal.displayName,
+      });
+      res.json({
+        ok: true,
+        principal,
+        profile: {
+          ...user,
+          preferences: JSON.parse(user.preferencesJson || '{}'),
+        },
+      });
+    } catch (error) {
+      // Keep the failure retryable and observable without logging personal data or tokens.
+      console.error(JSON.stringify({
+        event: 'auth_profile_verification_failed',
+        code: 'AUTH_PROFILE_UNAVAILABLE',
+        errorName: error instanceof Error ? error.name : 'UnknownError',
+      }));
+      res.status(503).json({
+        ok: false,
+        error: {
+          code: 'AUTH_PROFILE_UNAVAILABLE',
+          message: 'Your Firebase identity was verified, but the account profile service is temporarily unavailable. Retry shortly.',
+        },
+      });
+    }
   });
 
   router.patch('/users/me', auth.authenticate, (req: Request, res: Response) => {
