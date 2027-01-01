@@ -402,6 +402,8 @@ async function bootstrap() {
         mqttConfigured: diag.mqttConfigured,
         openAqConfigured: diag.openAqConfigured,
         copernicusConfigured: diag.copernicusConfigured,
+        geminiVisionConfigured: Boolean(process.env.GEMINI_API_KEY?.trim() && !process.env.GEMINI_API_KEY.trim().startsWith('MY_')),
+        geminiVisionModel: process.env.GEMINI_VISION_MODEL?.trim() || 'gemini-3.8-flash',
         warningsCount: diag.warnings.length,
       }),
     );
