@@ -6,7 +6,7 @@ import path from 'node:path';
 import http from 'node:http';
 import express from 'express';
 import { createApiV1Router } from './apiV1Router';
-import { BOOTSTRAP_ADMIN_EMAIL, type TokenVerifierFn } from './authMiddleware';
+import { BOOTSTRAP_ADMIN_EMAIL, createAuthMiddleware, FirebaseAuthProviderUnavailableError, type TokenVerifierFn } from './authMiddleware';
 import { BackendDatabase } from './db';
 import { TelemetryIngestionWorker } from './mqttWorker';
 
@@ -145,6 +145,48 @@ async function apiJson<T = Record<string, unknown>>(
 // Valid minimal 1x1 PNG buffer
 const VALID_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+test('Firebase signing-key service outages are retryable 503s, while invalid tokens remain 401s', async () => {
+  const app = express();
+  const providerUnavailableAuth = createAuthMiddleware({
+    verifyToken: async () => {
+      throw new FirebaseAuthProviderUnavailableError();
+    },
+    resolveRoles: () => ['member'],
+  });
+  const invalidTokenAuth = createAuthMiddleware({
+    verifyToken: async () => {
+      throw new Error('Invalid token signature');
+    },
+    resolveRoles: () => ['member'],
+  });
+  app.get('/provider-down', providerUnavailableAuth.authenticate, (_req, res) => res.json({ ok: true }));
+  app.get('/invalid-token', invalidTokenAuth.authenticate, (_req, res) => res.json({ ok: true }));
+
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  try {
+    const unavailable = await fetch(`${baseUrl}/provider-down`, {
+      headers: { Authorization: 'Bearer test-firebase-token' },
+    });
+    assert.equal(unavailable.status, 503);
+    const unavailableJson = await unavailable.json() as { error: { code: string } };
+    assert.equal(unavailableJson.error.code, 'AUTH_PROVIDER_UNAVAILABLE');
+
+    const invalid = await fetch(`${baseUrl}/invalid-token`, {
+      headers: { Authorization: 'Bearer invalid-token' },
+    });
+    assert.equal(invalid.status, 401);
+    const invalidJson = await invalid.json() as { error: { code: string } };
+    assert.equal(invalidJson.error.code, 'INVALID_TOKEN');
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
 
 test('API health, OpenAPI discovery, and unconfigured MQTT honest status', async () => {
   const h = await startHarness();
