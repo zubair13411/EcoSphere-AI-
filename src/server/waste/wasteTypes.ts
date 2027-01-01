@@ -33,6 +33,9 @@ export interface WasteClassificationResult {
   isDemo: boolean;
   alternatives: Array<{ category: WasteCategory; confidence: number }>;
   message?: string;
+  description?: string;
+  visibleMaterials?: string[];
+  materialBreakdown?: Array<{ material: string; percentage: number }>;
 }
 
 export interface WasteCollectionRequestRecord {

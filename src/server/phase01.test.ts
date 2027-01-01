@@ -5,7 +5,7 @@ import express from 'express';
 import { BackendDatabase } from './db';
 import { TelemetryIngestionWorker } from './mqttWorker';
 import { createApiV1Router } from './apiV1Router';
-import { parseRetryAfterMs, safeFetchJson, type ProviderFetchErrorInfo } from './providers';
+import { fetchOpenAqProvider, parseRetryAfterMs, safeFetchJson, type ProviderFetchErrorInfo } from './providers';
 import {
   loadCoverageQualityPanel,
   loadGeographicPanel,
@@ -30,6 +30,73 @@ test('parseRetryAfterMs handles numeric seconds, caps large delays, and ignores 
   assert.equal(parseRetryAfterMs(''), undefined);
   assert.equal(parseRetryAfterMs('not-a-date'), undefined);
   assert.equal(parseRetryAfterMs(null), undefined);
+});
+
+test('OpenAQ provider fetches latest station readings and maps sensor metadata', async () => {
+  const calls: string[] = [];
+  const result = await fetchOpenAqProvider({
+    apiKey: 'unit-test-key',
+    fetchImpl: async (input) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.endsWith('/v3/locations?limit=3')) {
+        return new Response(JSON.stringify({
+          results: [{
+            id: 2178,
+            name: 'Test monitoring station',
+            coordinates: { latitude: 23.8103, longitude: 90.4125 },
+          }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.endsWith('/v3/locations/2178/sensors')) {
+        return new Response(JSON.stringify({
+          results: [{
+            id: 3920,
+            name: 'pm25 ug/m3',
+            parameter: { name: 'pm25', displayName: 'PM2.5', units: 'µg/m³' },
+          }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.endsWith('/v3/locations/2178/latest?limit=100')) {
+        return new Response(JSON.stringify({
+          results: [{
+            datetime: { utc: '2026-12-31T12:00:00Z' },
+            value: 18.4,
+            coordinates: { latitude: 23.8103, longitude: 90.4125 },
+            sensorsId: 3920,
+            locationsId: 2178,
+          }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response('{}', { status: 404 });
+    },
+  });
+
+  assert.equal(result.status, 'LIVE_CONNECTED');
+  assert.equal(result.readings.length, 1);
+  assert.equal(result.readings[0].siteName, 'Test monitoring station');
+  assert.equal(result.readings[0].parameter, 'PM2.5');
+  assert.equal(result.readings[0].value, 18.4);
+  assert.equal(result.readings[0].unit, 'µg/m³');
+  assert.equal(result.readings[0].lat, 23.8103);
+  assert.equal(result.readings[0].lng, 90.4125);
+  assert.equal(result.readings[0].dataOrigin, 'OFFICIAL_EXTERNAL_DATA');
+  assert.equal(calls.length, 3);
+  assert.ok(calls.some((url) => url.endsWith('/v3/locations/2178/sensors')));
+});
+
+test('OpenAQ provider reports required configuration without making an upstream request', async () => {
+  let called = false;
+  const result = await fetchOpenAqProvider({
+    apiKey: '',
+    fetchImpl: async () => {
+      called = true;
+      return new Response('{}', { status: 200 });
+    },
+  });
+  assert.equal(result.status, 'CONFIGURATION_REQUIRED');
+  assert.equal(result.statusCode, 'OPENAQ_API_KEY_MISSING');
+  assert.equal(called, false);
 });
 
 test('safeFetchJson blocks disallowed hosts immediately without calling fetch', async () => {

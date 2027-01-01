@@ -282,7 +282,7 @@ export async function fetchOpenMeteoAirQuality(options?: {
       providerName: 'Open-Meteo Air Quality',
       status: 'UNAVAILABLE',
       statusCode: code === 'RATE_LIMITED' ? 'RATE_LIMITED' : code === 'TIMEOUT' ? 'TIMEOUT' : 'UPSTREAM_UNAVAILABLE',
-      message: err instanceof Error ? err.message : 'Unable to reach Open-Meteo upstream endpoint.',
+      message: err instanceof Error ? err.message : 'Open-Meteo connection needs attention. Check the provider connection and retry.',
       attribution,
       fetchedAt,
       readings: [],
@@ -527,7 +527,7 @@ export async function fetchUsgsWaterServices(options?: {
       providerName: 'USGS Water Services (NWIS)',
       status: 'UNAVAILABLE',
       statusCode: code === 'RATE_LIMITED' ? 'RATE_LIMITED' : code === 'TIMEOUT' ? 'TIMEOUT' : 'UPSTREAM_UNAVAILABLE',
-      message: err instanceof Error ? err.message : 'Unable to reach USGS Water Services endpoint.',
+      message: err instanceof Error ? err.message : 'USGS Water Services connection needs attention. Check the provider connection and retry.',
       attribution,
       fetchedAt,
       readings: [],
@@ -535,8 +535,10 @@ export async function fetchUsgsWaterServices(options?: {
   }
 }
 
-export async function fetchOpenAqProvider(): Promise<ProviderFetchResult> {
-  const apiKey = process.env.OPENAQ_API_KEY?.trim() || '';
+export async function fetchOpenAqProvider(
+  options: { apiKey?: string; fetchImpl?: typeof fetch } = {},
+): Promise<ProviderFetchResult> {
+  const apiKey = (options.apiKey ?? process.env.OPENAQ_API_KEY ?? '').trim();
   const fetchedAt = new Date().toISOString();
   const attribution = 'OpenAQ v3 Global Air Quality Network';
 
@@ -546,33 +548,135 @@ export async function fetchOpenAqProvider(): Promise<ProviderFetchResult> {
       providerName: 'OpenAQ v3 Global Network',
       status: 'CONFIGURATION_REQUIRED',
       statusCode: 'OPENAQ_API_KEY_MISSING',
-      message: 'OpenAQ v3 requires server environment variable OPENAQ_API_KEY. Set it in runtime secrets to enable live station ingestion.',
+      message: 'OpenAQ v3 is an optional live-station source. Add OPENAQ_API_KEY to the Render service Environment to activate it; the configured Open-Meteo/CAMS source remains available for air-quality data.',
       attribution,
       fetchedAt,
       readings: [],
     };
   }
 
+  const headers = { 'X-API-Key': apiKey };
+  const fetchImpl = options.fetchImpl ?? fetch;
   try {
-    const json = (await safeFetchJson('https://api.openaq.org/v3/locations?limit=3', {
-      'X-API-Key': apiKey,
-    })) as {
+    const locationPayload = (await safeFetchJson(
+      'https://api.openaq.org/v3/locations?limit=3',
+      { headers, fetchImpl, maxRetries: 1 },
+    )) as {
       results?: Array<{
         id?: number;
         name?: string;
         coordinates?: { latitude?: number; longitude?: number };
-        datetimeLast?: { utc?: string };
+        sensors?: Array<{
+          id?: number;
+          name?: string;
+          parameter?: { name?: string; displayName?: string; units?: string };
+        }>;
       }>;
     };
-    const count = json.results?.length ?? 0;
+
+    const locations = (locationPayload.results ?? []).filter(
+      (location) => Number.isInteger(location.id) && Number(location.id) > 0,
+    );
+
+    const latestPayloads = await Promise.allSettled(
+      locations.map(async (location) => {
+        const [sensorPayload, latestPayload] = await Promise.all([
+          safeFetchJson(
+            'https://api.openaq.org/v3/locations/' + location.id + '/sensors',
+            { headers, fetchImpl, maxRetries: 1 },
+          ),
+          safeFetchJson(
+            'https://api.openaq.org/v3/locations/' + location.id + '/latest?limit=100',
+            { headers, fetchImpl, maxRetries: 1 },
+          ),
+        ]);
+        const sensorData = sensorPayload as {
+          results?: Array<{
+            id?: number;
+            name?: string;
+            parameter?: { name?: string; displayName?: string | null; units?: string };
+          }>;
+        };
+        const latestData = latestPayload as {
+          results?: Array<{
+            datetime?: { utc?: string };
+            value?: number;
+            coordinates?: { latitude?: number; longitude?: number };
+            sensorsId?: number;
+            locationsId?: number;
+          }>;
+        };
+        return {
+          location,
+          sensors: sensorData.results ?? [],
+          results: latestData.results ?? [],
+        };
+      }),
+    );
+
+    const readings: ExternalProviderReading[] = [];
+    let locationsWithData = 0;
+    for (const result of latestPayloads) {
+      if (result.status !== 'fulfilled') continue;
+      const { location, sensors: sensorRecords, results } = result.value;
+      const sensors = new Map(
+        (sensorRecords ?? [])
+          .filter((sensor) => Number.isInteger(sensor.id))
+          .map((sensor) => [Number(sensor.id), sensor]),
+      );
+      let addedForLocation = 0;
+      for (const measurement of results) {
+        const sensorId = Number(measurement.sensorsId);
+        const sensor = sensors.get(sensorId);
+        const value = Number(measurement.value);
+        const observedAt = measurement.datetime?.utc;
+        const parsedDate = observedAt ? Date.parse(observedAt) : NaN;
+        const lat = Number(measurement.coordinates?.latitude ?? location.coordinates?.latitude);
+        const lng = Number(measurement.coordinates?.longitude ?? location.coordinates?.longitude);
+        if (
+          !sensor ||
+          !Number.isFinite(value) ||
+          !Number.isFinite(parsedDate) ||
+          !Number.isFinite(lat) ||
+          !Number.isFinite(lng) ||
+          lat < -90 || lat > 90 || lng < -180 || lng > 180
+        ) {
+          continue;
+        }
+        const parameterName = sensor.parameter?.displayName || sensor.parameter?.name || sensor.name || 'Unknown parameter';
+        readings.push({
+          id: 'openaq:' + location.id + ':' + sensorId + ':' + new Date(parsedDate).toISOString(),
+          providerId: 'openaq-v3',
+          providerName: 'OpenAQ v3 Global Network',
+          attribution,
+          dataOrigin: 'OFFICIAL_EXTERNAL_DATA',
+          siteId: String(location.id),
+          siteName: location.name || 'OpenAQ station ' + location.id,
+          lat,
+          lng,
+          parameter: parameterName,
+          value,
+          unit: sensor.parameter?.units || '',
+          observedAt: new Date(parsedDate).toISOString(),
+          fetchedAt,
+          validationStatus: 'VALIDATED',
+        });
+        addedForLocation += 1;
+      }
+      if (addedForLocation > 0) locationsWithData += 1;
+    }
+
     return {
       providerId: 'openaq-v3',
       providerName: 'OpenAQ v3 Global Network',
       status: 'LIVE_CONNECTED',
-      message: `Connected to OpenAQ v3 (${count} reference locations queried).`,
+      statusCode: readings.length > 0 ? undefined : 'NO_LATEST_MEASUREMENTS',
+      message: readings.length > 0
+        ? 'Connected to OpenAQ v3 and retrieved ' + readings.length + ' latest measurements from ' + locationsWithData + ' monitoring locations.'
+        : 'OpenAQ v3 is connected. The queried stations currently have no latest measurement records to display.',
       attribution,
       fetchedAt,
-      readings: [],
+      readings,
     };
   } catch (err) {
     const code = (err as ProviderFetchErrorInfo)?.code;
@@ -581,7 +685,7 @@ export async function fetchOpenAqProvider(): Promise<ProviderFetchResult> {
       providerName: 'OpenAQ v3 Global Network',
       status: 'UNAVAILABLE',
       statusCode: code === 'RATE_LIMITED' ? 'RATE_LIMITED' : code === 'TIMEOUT' ? 'TIMEOUT' : 'UPSTREAM_ERROR',
-      message: err instanceof Error ? err.message : 'OpenAQ v3 request failed.',
+      message: err instanceof Error ? err.message : 'OpenAQ v3 connection needs attention. Check API configuration and retry.',
       attribution,
       fetchedAt,
       readings: [],
@@ -602,7 +706,7 @@ export function getCopernicusProviderStatus(): ProviderFetchResult {
       status: 'CONFIGURATION_REQUIRED',
       statusCode: 'COPERNICUS_CREDENTIALS_MISSING',
       message:
-        'Public Sentinel-2 L2A STAC catalogue search is active; raster pixel processing requires server credentials COPERNICUS_CLIENT_ID and COPERNICUS_CLIENT_SECRET.',
+        'Sentinel-2 L2A scene discovery is active. Add COPERNICUS_CLIENT_ID and COPERNICUS_CLIENT_SECRET to the Render service Environment to enable authenticated raster processing.',
       attribution,
       fetchedAt,
       readings: [],

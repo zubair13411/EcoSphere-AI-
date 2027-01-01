@@ -8,7 +8,7 @@ import { createApiV1Router } from '../apiV1Router';
 import { BackendDatabase } from '../db';
 import type { TelemetryIngestionWorker } from '../mqttWorker';
 import { WasteRepository } from './wasteRepository';
-import { classifyWasteText, classifyWastePhotoDemo } from './wasteEngine';
+import { classifyWasteText, classifyWasteImage, WasteImageAnalysisError } from './wasteEngine';
 
 function makeMockMqttWorker(): TelemetryIngestionWorker {
   return {
@@ -41,7 +41,7 @@ function startServer(db: BackendDatabase): Promise<{ url: string; close: () => P
   db.grantUserRole('waste-mem-1', 'member', 'system', now);
 
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: '10mb' }));
   app.use(
     '/api/v1',
     createApiV1Router({
@@ -72,6 +72,57 @@ function startServer(db: BackendDatabase): Promise<{ url: string; close: () => P
   });
 }
 
+test('Waste photo analysis sends the actual image to Gemini and validates model output', async () => {
+  const pngBase64 = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 1]).toString('base64');
+  let capturedUrl = '';
+  let capturedBody: any;
+  const result = await classifyWasteImage(
+    { imageBase64: pngBase64, mimeType: 'image/png' },
+    {
+      apiKey: 'unit-test-secret',
+      fetchImpl: async (url, init) => {
+        capturedUrl = String(url);
+        capturedBody = JSON.parse(String(init?.body));
+        return new Response(JSON.stringify({
+          candidates: [{
+            content: { parts: [{
+              text: JSON.stringify({
+                category: 'Plastic',
+                confidence: 0.91,
+                description: 'A plastic bottle with a paper label is visible.',
+                visibleMaterials: ['plastic', 'paper'],
+                materialBreakdown: [
+                  { material: 'plastic', percentage: 85 },
+                  { material: 'paper', percentage: 15 },
+                ],
+                alternatives: [{ category: 'Paper and cardboard', confidence: 0.08 }],
+              }),
+            }] },
+          }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      },
+    },
+  );
+  assert.ok(capturedUrl.includes('gemini-3.8-flash:generateContent'));
+  assert.equal(capturedBody.contents[0].parts[1].inlineData.data, pngBase64);
+  assert.equal(result.category, 'Plastic');
+  assert.equal(result.isDemo, false);
+  assert.equal(result.provenance, 'INFERRED');
+  assert.deepEqual(result.materialBreakdown, [
+    { material: 'plastic', percentage: 85 },
+    { material: 'paper', percentage: 15 },
+  ]);
+
+  await assert.rejects(
+    () => classifyWasteImage({ imageBase64: pngBase64, mimeType: 'image/png' }, { apiKey: '' }),
+    (error: unknown) => {
+      assert.ok(error instanceof WasteImageAnalysisError);
+      assert.equal(error.code, 'GEMINI_API_KEY_MISSING');
+      return true;
+    },
+  );
+});
+
 test('Smart Waste Management Assistant (F14) Engine, Repository & API Integration', async (t) => {
   const tmpDir = path.resolve(process.cwd(), '.ecosphere-data-test-waste');
   if (fs.existsSync(tmpDir)) {
@@ -81,7 +132,7 @@ test('Smart Waste Management Assistant (F14) Engine, Repository & API Integratio
   const db = new BackendDatabase({ storageDir: tmpDir, dbPath: path.join(tmpDir, 'test.sqlite') });
   const repo = new WasteRepository(db.db);
 
-  await t.test('Waste classification engine matches keywords and handles demo fallback', () => {
+  await t.test('Waste classification engine matches text rules', () => {
     // Hazardous
     const haz = classifyWasteText('pesticide chemical spill container');
     assert.equal(haz.category, 'Hazardous');
@@ -106,11 +157,6 @@ test('Smart Waste Management Assistant (F14) Engine, Repository & API Integratio
     const unk = classifyWasteText('');
     assert.equal(unk.category, 'Mixed or unknown');
 
-    // Demo photo fallback
-    const demo = classifyWastePhotoDemo('trash.jpg');
-    assert.equal(demo.isDemo, true);
-    assert.equal(demo.provenance, 'DEMO');
-    assert.ok(demo.message?.includes('Image classification is not connected'));
   });
 
   await t.test('WasteRepository seeds all 10 guidance rules with safety flags', () => {
@@ -218,15 +264,15 @@ test('Smart Waste Management Assistant (F14) Engine, Repository & API Integratio
       assert.equal(idRes.status, 200);
       assert.equal(idJson.result.category, 'Hazardous');
 
-      // 3. POST identify photo demo
+      // 3. Photo uploads require real image bytes and a supported MIME type.
       const photoRes = await fetch(`${url}/api/v1/waste/identify`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok-member' },
         body: JSON.stringify({ isPhotoUpload: true, photoName: 'bottle.png' }),
       });
       const photoJson = await (photoRes.json() as Promise<any>);
-      assert.equal(photoRes.status, 200);
-      assert.equal(photoJson.result.isDemo, true);
+      assert.equal(photoRes.status, 400);
+      assert.equal(photoJson.error.code, 'IMAGE_REQUIRED');
 
       // 4. POST create collection request
       const colCreateRes = await fetch(`${url}/api/v1/waste/collections`, {
