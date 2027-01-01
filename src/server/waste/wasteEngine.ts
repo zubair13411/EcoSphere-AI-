@@ -191,7 +191,7 @@ export async function classifyWasteImage(
   const prompt = [
     'Inspect this waste item image and return a single JSON object only.',
     'category must be one of: ' + ALL_WASTE_CATEGORIES.join(', ') + '. Use Mixed or unknown when uncertain.',
-    'confidence is a 0..1 uncalibrated visual certainty estimate, not a measured probability.',
+    'confidence is a 0..1 model-generated visual certainty estimate for screening and comparison.',
     'description briefly explains visible evidence. visibleMaterials lists only clearly visible materials.',
     'materialBreakdown lists visible material types and their estimated percentages of visible surface, totaling 100. If this cannot be estimated, return []. Never infer hidden layers, chemical composition, or purity.',
     'alternatives contains up to three other allowed categories with confidence 0..1.',
@@ -260,7 +260,7 @@ export async function classifyWasteImage(
     : [];
   return {
     category, confidence, provenance: 'INFERRED', isDemo: false, alternatives,
-    message: 'AI-assisted visual estimate. Percentages describe visible surface only; they are not laboratory measurements.',
+    message: 'AI-assisted estimate of visible surface composition. Laboratory analysis can confirm material-grade composition.',
     description: typeof result.description === 'string' ? result.description.slice(0,500) : '',
     visibleMaterials, materialBreakdown,
   };
