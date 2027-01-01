@@ -234,22 +234,6 @@ export const PublicShell: React.FC<PublicShellProps> = ({
 
           {/* Zone 3: Single Primary Action */}
           <div className="hidden lg:flex items-center gap-4 shrink-0">
-            <button
-              type="button"
-              disabled={demoLoading}
-              onClick={() => {
-                void handleLaunchDemo();
-              }}
-              className={cn(
-                'text-[13px] font-medium tracking-tight px-3 py-1.5 rounded transition-all border disabled:opacity-60',
-                darkHeader
-                  ? 'border-emerald-500/40 text-emerald-300 hover:text-white hover:bg-emerald-500/15'
-                  : 'border-emerald-700/40 text-emerald-800 hover:text-emerald-950 hover:bg-emerald-600/10',
-              )}
-              title="Instant public access to interactive demonstration workspace"
-            >
-              {demoLoading ? 'Starting...' : 'Demo'}
-            </button>
             {isAuthenticated ? (
               <>
                 <Link
