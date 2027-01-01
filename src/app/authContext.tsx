@@ -216,7 +216,7 @@ function createDraftFromProfile(
 function formatFirebaseErrorMessage(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err);
   if (raw.includes('auth/operation-not-allowed')) {
-    return 'Email/Password sign-in is not yet enabled in Firebase Console -> Authentication -> Sign-in method. Enable it or use Google Sign-In.';
+    return 'This sign-in method is not enabled in Firebase Console -> Authentication -> Sign-in method. Enable the matching provider.';
   }
   if (raw.includes('auth/invalid-credential') || raw.includes('auth/wrong-password') || raw.includes('auth/user-not-found')) {
     return 'Invalid email or passphrase.';
@@ -224,14 +224,23 @@ function formatFirebaseErrorMessage(err: unknown): string {
   if (raw.includes('auth/email-already-in-use')) {
     return 'An account with this email already exists.';
   }
+  if (raw.includes('auth/unauthorized-domain')) {
+    return 'This website domain is not on Firebase Authentication’s Authorized domains list. Add the exact production hostname in Firebase Console -> Authentication -> Settings -> Authorized domains.';
+  }
+  if (raw.includes('auth/popup-blocked') || raw.includes('auth/cancelled-popup-request')) {
+    return 'The Google sign-in popup could not open. The full-page sign-in fallback is available; try again.';
+  }
   if (raw.includes('auth/popup-closed-by-user')) {
-    return 'Google sign-in popup was closed before finishing.';
+    return 'The Google sign-in window closed before authentication completed. Start sign-in again to continue.';
+  }
+  if (raw.includes('auth/network-request-failed')) {
+    return 'The connection to Google sign-in was interrupted. Check your connection and retry.';
   }
   if (raw.includes('auth/too-many-requests')) {
     return 'Too many attempts. Please wait a moment before trying again.';
   }
-  if (raw.includes('auth/unauthorized-domain')) {
-    return 'This domain is not authorized for Firebase Authentication. Add your preview domain in Firebase Console -> Authentication -> Settings -> Authorized domains, or use Showcase Demo / Local Workspace mode.';
+  if (raw.includes('auth/account-exists-with-different-credential')) {
+    return 'An account already exists with this email using a different sign-in method. Use the original sign-in method.';
   }
   return raw;
 }
