@@ -733,9 +733,13 @@ export const SatelliteIntelligencePage: React.FC<{ routeMeta: RouteMeta }> = ({ 
                     ? 'CHECKING'
                     : statusSummary?.processingStatus === 'PROCESSING_READY'
                       ? 'PROCESSING READY'
-                      : 'CATALOGUE ACTIVE'
+                      : statusSummary?.processingStatus === 'CONFIGURATION_REQUIRED'
+                        ? 'PROCESSING SETUP'
+                        : statusSummary?.catalogStatus === 'CATALOG_AVAILABLE'
+                          ? 'CATALOGUE ACTIVE'
+                          : 'CHECK STATUS'
                 }
-                tone={statusSummary?.processingStatus === 'PROCESSING_READY' ? 'success' : 'info'}
+                tone={statusSummary?.processingStatus === 'PROCESSING_READY' ? 'success' : statusSummary?.processingStatus === 'CONFIGURATION_REQUIRED' ? 'neutral' : 'info'}
                 size="sm"
               />
             </div>
