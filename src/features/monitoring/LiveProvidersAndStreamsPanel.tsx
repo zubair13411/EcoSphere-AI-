@@ -101,7 +101,7 @@ export const LiveProvidersAndStreamsPanel: React.FC<LiveProvidersAndStreamsPanel
     if (!res.ok || !res.data?.alert) {
       pushToast({
         tone: 'error',
-        message: res.error?.message || `Unable to ${action} alert.`,
+        message: res.error?.message || `The alert action needs another attempt.`,
       });
       return;
     }
