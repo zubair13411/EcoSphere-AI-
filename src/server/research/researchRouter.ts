@@ -261,21 +261,10 @@ export function createResearchRouter(db: BackendDatabase, auth: ReturnType<typeo
     }
   });
 
-  // Submissions: submit new resource (Researcher or Admin)
+  // Verified members may submit research resources; publication remains in the admin review queue.
   router.post('/submissions', auth.authenticate, auth.requireVerifiedEmail, (req: Request, res: Response) => {
     try {
       const principal = (req as any).principal;
-      const roles = principal?.roles || [];
-      const isResearcherOrAdmin = roles.includes('researcher') || roles.includes('admin');
-
-      if (!isResearcherOrAdmin) {
-        res.status(403).json({
-          ok: false,
-          error: 'Only users with the Researcher or Admin role can submit resources to the Research Hub',
-        });
-        return;
-      }
-
       const input: ResearchSubmissionInput = req.body;
       const created = repo.createSubmission(input, principal.uid);
       res.status(201).json({ ok: true, submission: created });
@@ -309,6 +298,19 @@ export function createResearchRouter(db: BackendDatabase, auth: ReturnType<typeo
       const roles = principal?.roles || [];
       if (!roles.includes('admin')) {
         res.status(403).json({ ok: false, error: 'Only administrators can review submissions' });
+        return;
+      }
+
+      const targetSubmission = repo.getItemById(req.params.id);
+      if (!targetSubmission) {
+        res.status(404).json({ ok: false, error: 'Research submission was not found.' });
+        return;
+      }
+      if (targetSubmission.submitterUid === principal.uid) {
+        res.status(403).json({
+          ok: false,
+          error: 'A separate administrator must review this submission to preserve an independent publication decision.',
+        });
         return;
       }
 
