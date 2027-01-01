@@ -73,7 +73,28 @@ export function createWasteRouter(db: BackendDatabase, auth: ReturnType<typeof c
       res.json({ ok: true, result: classifyWasteText(text) });
     } catch (err: unknown) {
       if (err instanceof WasteImageAnalysisError) {
-        res.status(err.httpStatus).json({ ok: false, error: { code: err.code, message: err.message } });
+        console.warn(JSON.stringify({
+          event: 'waste_image_analysis_failed',
+          code: err.code,
+          model: err.diagnostics.model,
+          attempts: err.diagnostics.attempts,
+          providerStatus: err.diagnostics.providerStatus,
+          providerCode: err.diagnostics.providerCode,
+        }));
+        res.status(err.httpStatus).json({
+          ok: false,
+          error: {
+            code: err.code,
+            message: err.message,
+            retryable: [
+              'GEMINI_TIMEOUT',
+              'GEMINI_NETWORK_ERROR',
+              'GEMINI_UPSTREAM_TIMEOUT',
+              'GEMINI_CAPACITY_UNAVAILABLE',
+              'GEMINI_RATE_LIMITED',
+            ].includes(err.code),
+          },
+        });
         return;
       }
       res.status(500).json({
