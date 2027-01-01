@@ -183,8 +183,12 @@ export const LiveProvidersAndStreamsPanel: React.FC<LiveProvidersAndStreamsPanel
                 provider.status === 'LIVE_CONNECTED'
                   ? 'LIVE CONNECTED'
                   : provider.status === 'CONFIGURATION_REQUIRED'
-                    ? 'OPTIONAL API KEY'
-                    : 'OFFLINE FEED';
+                    ? provider.providerId === 'openaq-v3'
+                      ? 'OPTIONAL SOURCE SETUP'
+                      : provider.providerId === 'copernicus-dataspace'
+                        ? 'PROCESSING SETUP'
+                        : 'SOURCE SETUP'
+                    : 'SOURCE CHECK';
 
               return (
                 <div
