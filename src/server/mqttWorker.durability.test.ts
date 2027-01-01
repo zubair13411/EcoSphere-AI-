@@ -5,7 +5,7 @@ import { handleMqttMessageBeforeAck } from './mqttWorker';
 test('MQTT acknowledgement waits until persistence finishes', async () => {
   let release!: () => void;
   const persistence = new Promise<void>((resolve) => { release = resolve; });
-  const acknowledgements: Array<{ error?: Error | null; reasonCode?: number }> = [];
+  const acknowledgements: Array<{ error: Error | number; reasonCode?: number }> = [];
   const handling = handleMqttMessageBeforeAck(
     'ecosphere/devices/device-1/telemetry',
     Buffer.from('{"temperature":25}'),
@@ -17,13 +17,13 @@ test('MQTT acknowledgement waits until persistence finishes', async () => {
   release();
   await handling;
   assert.equal(acknowledgements.length, 1);
-  assert.equal(acknowledgements[0].error, null);
+  assert.equal(acknowledgements[0].error, 0);
   assert.equal(acknowledgements[0].reasonCode, 0);
 });
 
 test('MQTT persistence failure cannot produce a successful acknowledgement', async () => {
   const failure = new Error('storage unavailable');
-  let acknowledgement: { error?: Error | null; reasonCode?: number } | undefined;
+  let acknowledgement: { error: Error | number; reasonCode?: number } | undefined;
   await handleMqttMessageBeforeAck(
     'ecosphere/devices/device-1/telemetry',
     Buffer.from('{}'),
