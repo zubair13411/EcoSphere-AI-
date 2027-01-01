@@ -2,7 +2,7 @@ import { Router, type Request, type Response } from 'express';
 import type { createAuthMiddleware } from '../authMiddleware';
 import type { BackendDatabase } from '../db';
 import { WasteRepository } from './wasteRepository';
-import { classifyWasteText, classifyWastePhotoDemo } from './wasteEngine';
+import { classifyWasteText, classifyWasteImage, WasteImageAnalysisError } from './wasteEngine';
 import type { WasteCategory, CollectionStatus } from './wasteTypes';
 
 export function createWasteRouter(db: BackendDatabase, auth: ReturnType<typeof createAuthMiddleware>): Router {
@@ -44,26 +44,42 @@ export function createWasteRouter(db: BackendDatabase, auth: ReturnType<typeof c
     }
   });
 
-  // Classify waste (text or demo photo)
-  router.post('/identify', auth.authenticate, auth.requireVerifiedEmail, (req: Request, res: Response) => {
+  // Classify text with deterministic rules or a real server-side vision model.
+  router.post('/identify', auth.authenticate, auth.requireVerifiedEmail, async (req: Request, res: Response) => {
     try {
-      const { text, isPhotoUpload, photoName } = req.body;
+      const { text, isPhotoUpload, photoBase64, photoMimeType } = req.body ?? {};
 
-      if (isPhotoUpload && (!text || text.trim().length === 0)) {
-        const result = classifyWastePhotoDemo(photoName);
+      if (isPhotoUpload) {
+        if (typeof photoBase64 !== 'string' || typeof photoMimeType !== 'string') {
+          res.status(400).json({
+            ok: false,
+            error: { code: 'IMAGE_REQUIRED', message: 'Upload a JPEG, PNG, or WEBP image to start visual analysis.' },
+          });
+          return;
+        }
+        const result = await classifyWasteImage({ imageBase64: photoBase64, mimeType: photoMimeType });
         res.json({ ok: true, result });
         return;
       }
 
-      if (!text && !isPhotoUpload) {
-        res.status(400).json({ ok: false, error: 'Either text or photo upload flag is required for classification' });
+      if (typeof text !== 'string' || !text.trim()) {
+        res.status(400).json({
+          ok: false,
+          error: { code: 'ITEM_DESCRIPTION_REQUIRED', message: 'Enter an item name or upload a photo to classify it.' },
+        });
         return;
       }
 
-      const result = classifyWasteText(String(text || ''));
-      res.json({ ok: true, result });
-    } catch (err: any) {
-      res.status(500).json({ ok: false, error: err.message || 'Failed to classify waste' });
+      res.json({ ok: true, result: classifyWasteText(text) });
+    } catch (err: unknown) {
+      if (err instanceof WasteImageAnalysisError) {
+        res.status(err.httpStatus).json({ ok: false, error: { code: err.code, message: err.message } });
+        return;
+      }
+      res.status(500).json({
+        ok: false,
+        error: { code: 'WASTE_CLASSIFICATION_FAILED', message: 'Waste classification could not be completed. Retry the request.' },
+      });
     }
   });
 
