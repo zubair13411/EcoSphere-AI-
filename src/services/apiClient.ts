@@ -40,9 +40,11 @@ export async function apiRequest<T = Record<string, unknown>>(
     method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
     body?: unknown;
     requireAuth?: boolean;
+    /** Explicit Firebase ID token for flows hydrating a User before auth.currentUser settles. */
+    authToken?: string;
   } = {},
 ): Promise<ApiResult<T>> {
-  const token = await getAuthTokenOrNull();
+  const token = options.authToken ?? await getAuthTokenOrNull();
   const isDemo = isShowcaseDemoTransportActive();
   const apiBase = getConfiguredApiBaseUrl();
   const staticHost = isStandaloneHost();
